@@ -265,7 +265,7 @@ class LightingPageTests(unittest.TestCase):
 
     def test_hex_field_and_recent_colors(self):
         self.select("Crimson")
-        pop = self.open_picker("custom")                      # the rainbow "+" opens it too
+        pop = self.open_picker()
         pop.hex_var.set("3bb")                                # short form, no '#'
         pop._commit_entry()
         pump(self.root)
@@ -312,8 +312,10 @@ class LightingPageTests(unittest.TestCase):
             self.select("Crimson")
             self.page._on_effect(effect)
             pump(self.root)
-            kind, _, x, w = ce._swatch_layout()[-1]
-            self.assertEqual(kind, "custom")
+            layout = ce._swatch_layout()
+            self.assertEqual([k for k, *_ in layout].count("quick"), len(QUICK_COLORS))
+            self.assertNotIn("custom", [k for k, *_ in layout])          # no rainbow "+" button
+            kind, _, x, w = layout[-1]
             self.assertLessEqual(x + w, ce.winfo_reqwidth(), effect)
 
     def test_two_colors_and_gradient_stops_open_the_picker(self):

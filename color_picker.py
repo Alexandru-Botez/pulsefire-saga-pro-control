@@ -10,12 +10,11 @@ back. Used for the lighting colors and the DPI stage colors.
 from __future__ import annotations
 
 import colorsys
-import math
 import tkinter as tk
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import theme
-from gfx import Image, coverage, hex_to_rgb, rgb_to_hex, sd_circle, sd_round_rect, sd_segment, sd_subtract
+from gfx import Image, coverage, hex_to_rgb, rgb_to_hex, sd_circle, sd_round_rect, sd_subtract
 from lighting import QUICK_COLORS
 from widgets import WHITE, Button, Ui, cancel_after, make_label
 
@@ -114,27 +113,6 @@ def work_area(x: int, y: int, fallback: Box) -> Box:
     except (AttributeError, OSError, ValueError):     # not Windows
         pass
     return fallback
-
-
-def rainbow_plus(d: int, center: str) -> Image:
-    """Round "any color" button: a hue wheel with a "+" on a dark middle."""
-    img = Image(d, d)
-    c = d / 2.0
-    disc = sd_circle(c, c, c - 0.5)
-    for y in range(d):
-        for x in range(d):
-            a = coverage(disc(x + 0.5, y + 0.5))
-            if a <= 0:
-                continue
-            hue = (math.atan2(y + 0.5 - c, x + 0.5 - c) / (2 * math.pi)) % 1.0
-            r, g, b = _hue_rgb(hue)
-            i = y * d + x
-            img.r[i], img.g[i], img.b[i], img.a[i] = r / 255 * a, g / 255 * a, b / 255 * a, a
-    img.fill(sd_circle(c, c, d * 0.33), center)
-    arm, stroke = d * 0.19, max(0.7, d * 0.055)
-    img.fill(sd_segment(c - arm, c, c + arm, c, stroke), WHITE)
-    img.fill(sd_segment(c, c - arm, c, c + arm, stroke), WHITE)
-    return img
 
 
 # --------------------------------------------------------------------------- the panel

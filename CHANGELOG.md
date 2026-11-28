@@ -6,6 +6,9 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Lighting colors: the rainbow **+** button is gone; the color box (color, hex code and pencil) opens the color picker.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

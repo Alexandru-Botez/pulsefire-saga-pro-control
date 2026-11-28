@@ -30,7 +30,7 @@ from lighting import (
     loop_seconds,
 )
 import icons
-from color_picker import open_color_popover, rainbow_plus
+from color_picker import open_color_popover
 from widgets import Button, Card, Slider, Toggle, Tooltip, Ui, WHITE, make_label
 
 RGB = Tuple[int, int, int]
@@ -136,9 +136,9 @@ class EffectTiles(tk.Canvas):
 # --------------------------------------------------------------------------- color editor
 
 class ColorEditor(tk.Canvas):
-    """Colors of the effect: one or two color wells plus quick colors and an "any color" button,
-    a gradient with draggable stops, or a note for effects with built-in colors. The wells, the
-    rainbow button and a click on a gradient stop open the color picker panel."""
+    """Colors of the effect: one or two color wells plus quick colors, a gradient with draggable
+    stops, or a note for effects with built-in colors. The wells and a click on a gradient stop
+    open the color picker panel."""
 
     HEIGHT = 52
     ROW_Y = 17           # center of the swatch row
@@ -177,7 +177,7 @@ class ColorEditor(tk.Canvas):
 
     def _swatch_layout(self) -> List[Tuple[str, int, int, int]]:
         """(kind, index, x, width) for the swatch modes: 'well' (color well, opens the picker),
-        'quick' (quick color) and 'custom' (rainbow "+", opens the picker)."""
+        and 'quick' (quick color)."""
         px = self.ui.px
         out, x = [], 0
         two = self.preset is not None and self.preset.spec.colors == "two"
@@ -190,7 +190,6 @@ class ColorEditor(tk.Canvas):
         for i in range(len(QUICK_COLORS)):
             out.append(("quick", i, x, px(20)))
             x += px(20) + gap
-        out.append(("custom", 0, x, px(22)))
         return out
 
     # ---- drawing ----------------------------------------------------------------
@@ -223,18 +222,13 @@ class ColorEditor(tk.Canvas):
                     self._draw_well(x, cy, w, colors[i], selected=(mode == "two" and i == self._sel),
                                     hover=self._hover == tag or self._picking == tag, show_hex=(mode == "one"),
                                     tag=tag, number=(i + 1) if mode == "two" else None)
-                elif kind == "quick":
+                else:
                     color = QUICK_COLORS[i]
                     ring = theme.TEXT_2 if color.upper() == target.upper() else None
                     img = swatch_image(ui, w, color, ring)
                     self._imgs.append(img)
                     self.create_image(x, cy, image=img, anchor="w", tags=(tag, "hit"))
-                else:
-                    d = w + (px(2) if self._hover == tag else 0)
-                    img = ui.gfx_image(("rainbow-plus", d), lambda d=d: rainbow_plus(d, theme.SURFACE_2))
-                    self._imgs.append(img)
-                    self.create_image(x + w / 2, cy, image=img, tags=(tag, "hit"))
-            hint = ("Pick a quick color, or open the picker for any shade" if mode == "one"
+            hint = ("Pick a quick color, or click the color box for any shade" if mode == "one"
                     else "Select 1 or 2, then pick a color")
             self.create_text(0, self._height - px(4), text=hint, anchor="sw", font=ui.font("tiny"), fill=theme.MUTED)
         elif mode == "gradient":
@@ -369,9 +363,6 @@ class ColorEditor(tk.Canvas):
                     self._pick(i, f"well:{i}")
             elif kind == "quick":
                 self._set_color(self._target_index(), QUICK_COLORS[i])
-            elif kind == "custom":
-                t = self._target_index()
-                self._pick(t, f"well:{t}")
         elif mode == "gradient":
             if hit and hit[0] == "stop":
                 self._sel = hit[1]
