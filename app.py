@@ -17,6 +17,7 @@ import os
 import sys
 import threading
 import time
+import traceback
 import tkinter as tk
 from tkinter import colorchooser
 from typing import Callable, List, Optional, Tuple
@@ -25,7 +26,7 @@ import winreg
 import icons
 import theme
 from hid_win32 import DeviceNotFoundError, HidError, LightingState, NoReplyError, SagaProDevice
-from lighting import Preset, color_at, frames_for, load_config, loop_seconds, save_config
+from lighting import Preset, color_at, config_dir, frames_for, load_config, loop_seconds, save_config
 from lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from protocol import (
     BatteryInfo,
@@ -72,6 +73,8 @@ POLL_INTERVAL_MS = 30000  # 30s battery & connection refresh
 LINK_RETRY_DELAYS_MS = (600, 1500, 3000, 6000)
 LIVE_PREVIEW_FPS = 15        # live colors streamed while the Lighting page is open
 LIGHT_SAVE_DELAY_MS = 500    # lighting.json is written this long after the last change
+ERROR_LOG_NAME = "error.log"   # in %APPDATA%\PulsefireSagaProControl, next to lighting.json
+ERROR_LOG_MAX_BYTES = 256 * 1024
 PAGE_DASHBOARD, PAGE_LIGHTING = 0, 1
 
 # Two-column dashboard (96-DPI pixels; scaled with the display):
@@ -345,6 +348,7 @@ class SagaProApp:
         self.root.configure(bg=theme.BG)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        self.root.report_callback_exception = self._on_callback_error
         self.ui = Ui(self.root)
         self._set_window_icon()
 
@@ -627,6 +631,25 @@ class SagaProApp:
 
     def set_status(self, msg: str, kind: str = "info") -> None:
         self._set_status(msg, kind)
+
+    def _on_callback_error(self, exc_type, exc, tb) -> None:
+        """A bug in a Tk callback: keep the app running, log the traceback, say so in the status bar.
+        (Under pythonw there is no console, so Tk's default report would be invisible.)"""
+        text = "".join(traceback.format_exception(exc_type, exc, tb))
+        try:
+            os.makedirs(config_dir(), exist_ok=True)
+            path = os.path.join(config_dir(), ERROR_LOG_NAME)
+            mode = "w" if os.path.exists(path) and os.path.getsize(path) > ERROR_LOG_MAX_BYTES else "a"
+            with open(path, mode, encoding="utf-8") as f:
+                f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n")
+        except OSError:
+            pass
+        if sys.stderr is not None:
+            sys.stderr.write(text)
+        try:
+            self._set_status(f"Unexpected error: {exc} (details in {ERROR_LOG_NAME})", kind="error")
+        except Exception:
+            pass
 
     # ---- pages ----------------------------------------------------------------------
 

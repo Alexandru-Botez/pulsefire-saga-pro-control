@@ -144,7 +144,7 @@ class ColorEditor(tk.Canvas):
         self._width = ui.px(width)
         self._height = ui.px(self.HEIGHT)
         super().__init__(parent, width=self._width, height=self._height, bg=theme.SURFACE, highlightthickness=0, bd=0)
-        self._root = root
+        self._dialog_parent = root
         self._on_change = on_change
         self.preset: Optional[Preset] = None
         self._sel = 0             # selected swatch / stop
@@ -260,7 +260,7 @@ class ColorEditor(tk.Canvas):
     def _pick(self, index: int) -> None:
         p = self.preset
         current = p.colors[index] if p.spec.colors in ("one", "two") else p.stops[index][1]
-        chosen = colorchooser.askcolor(color=current, title="LED color", parent=self._root)
+        chosen = colorchooser.askcolor(color=current, title="LED color", parent=self._dialog_parent)
         if chosen and chosen[1]:
             self._set_color(index, rgb_to_hex(tuple(int(round(c)) for c in chosen[0])))
 
