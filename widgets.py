@@ -134,6 +134,15 @@ def make_label(parent: tk.Misc, ui: Ui, text: str, font: str, fg: str, bg: str, 
     return tk.Label(parent, text=text, font=ui.font(font), fg=fg, bg=bg, bd=0, padx=0, pady=0, **kw)
 
 
+def cancel_after(widget: tk.Misc, job: Optional[str]) -> None:
+    """Cancel a pending after/after_idle job, if any (safe while the widget is being destroyed)."""
+    if job:
+        try:
+            widget.after_cancel(job)
+        except tk.TclError:
+            pass
+
+
 # --------------------------------------------------------------------------- containers
 
 class Card(tk.Canvas):
@@ -300,6 +309,7 @@ class Segmented(tk.Canvas):
         self.bind("<Right>", lambda e: self._step(1))
         self.bind("<FocusIn>", lambda e: self.itemconfigure(self._track, image=self._track_imgs[True]))
         self.bind("<FocusOut>", lambda e: self.itemconfigure(self._track, image=self._track_imgs[False]))
+        self.bind("<Destroy>", lambda e: cancel_after(self, self._anim), add="+")
         self.refresh(animate=False)
 
     def _x(self, i: int) -> float:
@@ -398,19 +408,28 @@ class Toggle(tk.Canvas):
         self._pos = 1.0 if variable.get() else 0.0
         self._focus = False
         self._anim: Optional[str] = None
+        self._idle: Optional[str] = None
         self.bind("<Button-1>", self._on_click)
         self.bind("<KeyPress-space>", self._on_click)
         self.bind("<FocusIn>", lambda e: self._set_focus(True))
         self.bind("<FocusOut>", lambda e: self._set_focus(False))
-        self._trace = variable.trace_add("write", lambda *_: self.after_idle(self._animate_to_var))
+        self._trace = variable.trace_add("write", lambda *_: self._queue_animation())
         self.bind("<Destroy>", self._on_destroy, add="+")
         self._paint()
+
+    def _queue_animation(self) -> None:
+        if self._idle is None:
+            self._idle = self.after_idle(self._animate_to_var)
 
     def _on_destroy(self, _e=None) -> None:
         try:
             self._var.trace_remove("write", self._trace)
         except (tk.TclError, ValueError):
             pass
+        # A pending callback would otherwise fire on the destroyed widget.
+        cancel_after(self, self._idle)
+        cancel_after(self, self._anim)
+        self._idle = self._anim = None
 
     def _set_focus(self, focus: bool) -> None:
         self._focus = focus
@@ -444,6 +463,7 @@ class Toggle(tk.Canvas):
         return "break"
 
     def _animate_to_var(self) -> None:
+        self._idle = None
         target = 1.0 if self._var.get() else 0.0
         if self._anim:
             self.after_cancel(self._anim)

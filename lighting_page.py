@@ -596,6 +596,8 @@ class LightingPage:
         self._pad_x = card_pad_x
         self.frame = tk.Frame(parent, bg=theme.BG)
         self.frame.grid_rowconfigure(0, weight=1)
+        # Stop the animation with the window, or its next frame would run on destroyed widgets.
+        self.frame.bind("<Destroy>", lambda e: self.hide() if e.widget is self.frame else None, add="+")
         self.enabled_var = tk.BooleanVar(value=cfg.enabled)
         self.preview_var = tk.BooleanVar(value=cfg.preview_on_mouse)
         self._t0 = time.monotonic()
