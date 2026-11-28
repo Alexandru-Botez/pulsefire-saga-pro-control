@@ -1,5 +1,8 @@
 # Pulsefire Saga Pro Control
 
+[![Tests](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/actions/workflows/tests.yml/badge.svg)](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/actions/workflows/tests.yml)
+[![Latest release](https://img.shields.io/github/v/release/Alexandru-Botez/pulsefire-saga-pro-control)](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/latest)
+
 A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for the **HyperX Pulsefire Saga Pro** (`VID 0x03F0`, wired `0x04BF` & 2.4 GHz wireless `0x06BF`).
 
 ## Features
@@ -14,7 +17,12 @@ A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for
 - **Zero third-party native DLLs**: Uses only signed Python 3.12 stdlib + Windows built-in `hid.dll`, `setupapi.dll`, `user32.dll`, `gdi32.dll`, `shell32.dll`, `dwmapi.dll` and `uxtheme.dll`. All graphics (icons, rounded shapes) are drawn by a tiny pure-Python rasterizer (`gfx.py`).
 
 ## How to Run
-Double-click **`PulsefireSagaPro.pyw`** (opens the settings window and adds the battery icon to your system tray).
+Requires Windows 10/11 and [Python 3.12 or newer](https://www.python.org/downloads/windows/) (the python.org installer, which includes Tk). Nothing else to install.
+
+1. Download `PulsefireSagaProControl-<version>.zip` from the [latest release](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/latest) and extract it (or clone this repository).
+2. Double-click **`PulsefireSagaPro.pyw`** (opens the settings window and adds the battery icon to your system tray).
+
+The version is shown at the bottom right of the window; what changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 Closing the settings window (`X`) keeps the battery icon running in the system tray. Right-click the tray icon and choose **Exit** to close completely.
 
@@ -34,5 +42,26 @@ Want a desktop shortcut? Create a shortcut to `PulsefireSagaPro.pyw` and pick `a
 | `gfx.py` | Pure-Python anti-aliased rasterizer + PNG/ICO encoders |
 | `tray_icon.py` | Native notification-area icon and menu |
 | `hid_win32.py`, `protocol.py` | HID driver and Saga Pro protocol |
+| `version.py` | App version number |
 | `tools/make_icons.py` | Regenerates `assets/app.ico` / `assets/app.png` |
+| `tools/release_notes.py` | Checks the version against `CHANGELOG.md` and prints a release's notes |
+| `tools/test_live.py` | Reads the lighting state of a connected mouse (manual check, not part of the test suite) |
+| `tests/` | Unit tests (no mouse needed) |
+| `.github/workflows/` | GitHub Actions: tests on every push, release on every version tag |
 | `assets/header_mouse_<h>.png` | Mouse picture in the window header, one transparent PNG per display scale (100–300 %) |
+
+## Development
+Run the tests from the repository root (no mouse needed; a few windows flash up briefly):
+
+```
+python -m unittest discover -s tests -t .
+```
+
+GitHub Actions runs them on Windows with Python 3.12 and 3.13 for every push and pull request.
+
+**Releasing a new version**
+1. Set the new number in `version.py` ([semantic versioning](https://semver.org/): fixes bump the last number, new features the middle one).
+2. In `CHANGELOG.md`, move the notes from *Unreleased* into a new `## [x.y.z] - YYYY-MM-DD` section and update the links at the bottom.
+3. Commit, then tag and push: `git tag vx.y.z` and `git push origin main vx.y.z`.
+
+The Release workflow checks that the tag, `version.py` and the changelog agree, runs the tests, and publishes the GitHub release with the notes and a `PulsefireSagaProControl-x.y.z.zip` of the app files.

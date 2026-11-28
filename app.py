@@ -47,6 +47,7 @@ from protocol import (
 )
 from gfx import hex_to_rgb, rgb_to_hex
 from tray_icon import TrayMenuSpec, WindowsTrayIcon
+from version import __version__
 from widgets import (
     BatteryRing,
     Button,
@@ -451,8 +452,9 @@ class SagaProApp:
         footer.pack(fill="x", pady=(px(10), 0))
         self.status_icon = make_label(footer, ui, "", "icon_small", theme.MUTED, theme.BG)
         self.status_icon.pack(side="left", padx=(0, px(6)))
+        make_label(footer, ui, f"v{__version__}", "tiny", theme.DISABLED, theme.BG).pack(side="right")
         self.status_text = make_label(footer, ui, "", "tiny", theme.MUTED, theme.BG, justify="left", anchor="w",
-                                      wraplength=px(CONTENT_WIDTH - 24))
+                                      wraplength=px(CONTENT_WIDTH - 80))
         self.status_text.pack(side="left", fill="x")
         self._set_status("Closing this window keeps the tray icon running.")
 
@@ -1167,6 +1169,7 @@ class SagaProApp:
 def main() -> None:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--minimized", action="store_true", help="Start minimized in the system tray")
+    parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = parser.parse_args()
 
     # Prevent duplicate tray icons

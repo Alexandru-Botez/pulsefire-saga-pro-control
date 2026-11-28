@@ -1,0 +1,43 @@
+name: Release
+
+# Push a tag like v1.2.0 (matching version.py and a CHANGELOG.md section) to publish a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Tag, version.py and CHANGELOG.md agree
+        run: python tools/release_notes.py "$GITHUB_REF_NAME" -o release-notes.md
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+
+      - name: Build the download (app files only)
+        run: |
+          name="PulsefireSagaProControl-${GITHUB_REF_NAME#v}"
+          git archive --format=zip --prefix="$name/" -o "$name.zip" HEAD -- . \
+            ':(exclude).github' ':(exclude)tests' ':(exclude)tools' ':(exclude).gitignore'
+          echo "ZIP=$name.zip" >> "$GITHUB_ENV"
+
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$ZIP" --verify-tag \
+            --title "Pulsefire Saga Pro Control ${GITHUB_REF_NAME#v}" --notes-file release-notes.md
