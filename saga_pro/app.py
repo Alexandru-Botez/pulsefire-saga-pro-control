@@ -30,6 +30,7 @@ from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, Link
 from .lighting import (LightingConfig, Preset, color_at, config_dir, frames_for, load_config, loop_seconds,
                       save_config)
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
+from .battery_estimate import BatteryHistory
 from .mouse_memory import MouseMemory, fingerprint
 from .shortcut import ensure_shortcuts, pythonw_exe
 from .device.protocol import (
@@ -415,6 +416,8 @@ class SagaProApp:
         # What the app last wrote to the mouse: Apply live / Save to mouse stay disabled while
         # they would change nothing (mouse_memory.py).
         self.memory = MouseMemory()
+        # Battery readings over time, for "time left" and "full in" (battery_estimate.py)
+        self.battery_history = BatteryHistory()
         self._dpi_writing = False
         self._ui_loaded_src: Optional[str] = None   # DPI table last loaded into the rows...
         self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
@@ -622,6 +625,8 @@ class SagaProApp:
         mid.pack(expand=True, anchor="w")  # centered on the ring, left aligned
         self.state_label = make_label(mid, ui, "Searching...", "state", theme.TEXT, theme.SURFACE, anchor="w")
         self.state_label.pack(anchor="w")
+        # "~3 days left" / "Full in ~25 min": shown only while there is an estimate
+        self.estimate_label = make_label(mid, ui, "", "small", theme.TEXT, theme.SURFACE, anchor="w")
         self.detail_label = make_label(mid, ui, "Waiting for mouse...", "small", theme.MUTED, theme.SURFACE,
                                        anchor="w", justify="left",
                                        wraplength=px(LEFT_INNER_WIDTH - RING_SIZE - text_gap))
@@ -1112,6 +1117,7 @@ class SagaProApp:
                 return
 
             bat = self.device.read_battery()
+            self.battery_history.record(bat.level, bat.charge)
             table = self.device.read_dpi_table()
             light: Optional[LightingState] = None
             if not silent and not self._light_busy:
@@ -1299,8 +1305,12 @@ class SagaProApp:
             color = theme.battery_color(bat.level, charging)
             self.ring.set_state(bat.level, color, f"{bat.level}%", "BATTERY", theme.TEXT)
             self.state_label.configure(text=bat.charge.label)
+            estimate = self._battery_estimate_text(bat, table)
+            self._show_estimate(estimate)
             self.detail_label.configure(text=f"{bat.voltage_mv / 1000:.2f} V  ·  {bat.temperature_c} °C")
             tip = f"Pulsefire Saga Pro · {bat.level}% ({bat.charge.label})"
+            if estimate:
+                tip += f"\n{estimate}"
             if table:
                 tip += f"\n{table.active_dpi} DPI · {table.polling_rate} Hz"
             tip += f"\n{conn_label}"
@@ -1308,11 +1318,13 @@ class SagaProApp:
         elif asleep:
             self.ring.set_state(None, theme.WARNING, "zZ", "ASLEEP", theme.WARNING)
             self.state_label.configure(text="Mouse asleep")
+            self._show_estimate("")
             self.detail_label.configure(text="Move or click the mouse to wake it.")
             self.tray.update(None, False, True, f"Pulsefire Saga Pro · Asleep\n{conn_label}")
         else:
             self.ring.set_state(None, theme.MUTED, "--", "BATTERY", theme.MUTED)
             self.state_label.configure(text="Disconnected")
+            self._show_estimate("")
             self.detail_label.configure(text="Plug in the mouse or the 2.4 GHz dongle.")
             self.tray.update(None, False, False, "Pulsefire Saga Pro · Disconnected")
 
@@ -1356,6 +1368,19 @@ class SagaProApp:
             self._set_status("Connection changed · waiting for the mouse...", kind="busy")
         elif not silent and table is not None:
             self._set_status(f"Synced · {table.active_dpi} DPI · {table.polling_rate} Hz", kind="ok")
+
+    def _battery_estimate_text(self, bat: BatteryInfo, table: Optional[DpiTable]) -> str:
+        """'~3 days left', 'Full in ~25 min'... or '' when there is nothing to estimate."""
+        est = self.battery_history.estimate(bat.level, bat.charge, table.polling_rate if table else None)
+        return est.text() if est else ""
+
+    def _show_estimate(self, text: str) -> None:
+        """The estimate line under the charge state, hidden when there is none."""
+        self.estimate_label.configure(text=text)
+        if text and not self.estimate_label.winfo_manager():
+            self.estimate_label.pack(anchor="w", after=self.state_label, pady=(self.ui.px(4), 0))
+        elif not text and self.estimate_label.winfo_manager():
+            self.estimate_label.pack_forget()
 
     # ---- writing ----------------------------------------------------------------------
 
@@ -1442,7 +1467,8 @@ class SagaProApp:
             connected = self.connected
 
         if bat and not asleep:
-            status = f"{bat.level}% · {bat.charge.label} · {bat.voltage_mv / 1000:.2f} V"
+            estimate = self._battery_estimate_text(bat, table)
+            status = f"{bat.level}% · {estimate or bat.charge.label}"
         else:
             status = f"Pulsefire Saga Pro — {conn}"
 

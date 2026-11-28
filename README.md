@@ -11,6 +11,7 @@ A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for
 - **Lighting**: 7 scroll-wheel effects, brightness and presets, previewed live on the mouse.
 - **Save to mouse**: settings stay in the mouse's own memory, even with the app closed.
 - **Tray battery icon**: battery % at a glance; right-click to switch DPI or polling rate.
+- **Battery estimates**: time left and time to full charge, learned from how you use the mouse.
 - **Sleep-aware**: shows when the mouse sleeps, without waking it or draining its battery.
 - **Lightweight**: nothing to install but Python, about 55 MB of memory, no CPU while in the tray.
 
@@ -28,11 +29,17 @@ Closing the settings window (`X`) keeps the battery icon running in the system t
 
 To start minimized in the tray when Windows boots, switch on **Start minimized with Windows** at the bottom left of the window (or right-click the tray icon -> **Start with Windows**).
 
+### Battery estimates
+The window and the tray tooltip show how long the battery lasts and, while charging, when it will be full. The mouse only reports its percentage, so the app learns from the history of readings (kept in `%APPDATA%\PulsefireSagaProControl\battery_history.json`):
+- **Time left** is the average speed the battery went down over the last two weeks, on the clock: time asleep counts too, so "~3 days" means three days of your normal use. Until there is enough data (a few percent) it shows HyperX's rating, marked *(rated)*: up to 90 h at 1000 Hz, 30 h at 4000 Hz.
+- **Time to full** follows the speed of the charge going on now, slower above 80 % like every lithium battery, and gets more precise with each full charge.
+
 ## Project Layout
 | Path | Purpose |
 | --- | --- |
 | `PulsefireSagaPro.pyw` | Starts the app (double-click) |
 | `saga_pro/app.py` | Settings window and app logic |
+| `saga_pro/battery_estimate.py` | Battery time left and time to full, from the history of readings |
 | `saga_pro/lighting.py` | Lighting effects, presets and their storage |
 | `saga_pro/mouse_memory.py` | Remembers what was last sent to / saved on the mouse |
 | `saga_pro/shortcut.py` | Shortcuts with the app icon (app folder and Start menu) |

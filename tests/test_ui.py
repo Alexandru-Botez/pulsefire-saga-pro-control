@@ -526,6 +526,16 @@ class AppTests(unittest.TestCase):
         spec = app._build_tray_menu_spec()
         self.assertEqual(len(spec.dpi_items), 4)                       # enabled stages only
 
+    def test_battery_time_left_in_window_and_tray(self):
+        app = self.start(FakeMouse())
+        left = "~68 h of use left (rated)"                            # 76 % of 90 h, no history yet
+        self.assertEqual(app.estimate_label.cget("text"), left)
+        self.assertTrue(app.estimate_label.winfo_manager())
+        self.assertIn(left, app.tray.update.call_args[0][3])          # tooltip
+        self.assertIn(left, app._build_tray_menu_spec().status_text)
+        path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "battery_history.json")
+        self.assertTrue(os.path.exists(path))
+
     def test_save_dpi_writes_live_and_onboard(self):
         app = self.start(FakeMouse())
         app.apply_settings_async(save_onboard=True)

@@ -7,6 +7,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 ## [Unreleased]
 
 ### Added
+- **Battery estimates** in the window, the tray tooltip and the tray menu: time left ("~3 days left") and, while charging, time to full ("Full in ~25 min"). They are learned from your own use (time asleep included) and get more precise over time; until there is enough data, time left shows HyperX's rating (up to 90 h at 1000 Hz, 30 h at 4000 Hz). No extra requests to the mouse.
 - A **Pulsefire Saga Pro Control** shortcut with the app icon, next to `PulsefireSagaPro.pyw` and in the Start menu, created on launch (Windows always shows a `.pyw` file with the Python icon).
 
 ### Changed
