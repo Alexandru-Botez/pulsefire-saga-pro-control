@@ -34,12 +34,18 @@ The window and the tray tooltip show how long the battery lasts and, while charg
 - **Time left** is the average speed the battery went down over the last two weeks, on the clock: time asleep counts too, so "~3 days" means three days of your normal use. Until there is enough data (a few percent) it shows HyperX's rating, marked *(rated)*: up to 90 h at 1000 Hz, 30 h at 4000 Hz.
 - **Time to full** follows the speed of the charge going on now, slower above 80 % like every lithium battery, and gets more precise with each full charge.
 
+### If something goes wrong
+Right-click the tray icon and choose **Open log**. The diagnostics log (`%APPDATA%\PulsefireSagaProControl\diagnostics.log`) records starts and exits, connection changes, errors talking to the mouse, crashes of background threads and what the app did to recover. It stays on your PC: nothing is sent anywhere. Attach it to an issue if you report a bug.
+
+Some problems are also fixed on the spot, and written to the log: a window that comes up smaller than its content gets its size back, a stuck read of the mouse is restarted, and a battery reading that could not be saved is saved with the next one.
+
 ## Project Layout
 | Path | Purpose |
 | --- | --- |
 | `PulsefireSagaPro.pyw` | Starts the app (double-click) |
 | `saga_pro/app.py` | Settings window and app logic |
 | `saga_pro/battery_estimate.py` | Battery time left and time to full, from the history of readings |
+| `saga_pro/diagnostics.py` | Diagnostics log (tray menu > Open log) |
 | `saga_pro/lighting.py` | Lighting effects, presets and their storage |
 | `saga_pro/mouse_memory.py` | Remembers what was last sent to / saved on the mouse |
 | `saga_pro/shortcut.py` | Shortcuts with the app icon (app folder and Start menu) |

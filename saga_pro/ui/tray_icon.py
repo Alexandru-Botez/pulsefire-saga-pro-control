@@ -13,6 +13,7 @@ from typing import Callable, List, Optional, Tuple
 import winreg
 
 from . import icons
+from .. import diagnostics
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
@@ -390,6 +391,7 @@ class WindowsTrayIcon:
     ID_REFRESH = 1002
     ID_STARTUP = 1003
     ID_EXIT = 1004
+    ID_OPEN_LOG = 1005
     ID_DPI_BASE = 2000
     ID_POLL_BASE = 3000
 
@@ -403,12 +405,15 @@ class WindowsTrayIcon:
         on_exit: Callable[[], None],
         get_menu_spec: Callable[[], TrayMenuSpec],
         on_hid_change: Optional[Callable[[str, bool], None]] = None,
+        on_open_log: Optional[Callable[[], None]] = None,
     ) -> None:
         """
         `on_hid_change(device_path, arrived)` is called on the tray thread whenever a HID
         device interface is plugged in or removed (USB cable, wireless dongle...).
+        `on_open_log` adds "Open log" to the menu.
         """
         self._on_hid_change = on_hid_change
+        self._on_open_log = on_open_log
         self._hdevnotify: Optional[int] = None
         self._on_open = on_open
         self._on_refresh = on_refresh
@@ -520,6 +525,8 @@ class WindowsTrayIcon:
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         startup_flags = MF_STRING | (MF_CHECKED if spec.startup_enabled else 0)
         user32.AppendMenuW(menu, startup_flags, self.ID_STARTUP, "Start with Windows")
+        if self._on_open_log is not None:
+            user32.AppendMenuW(menu, MF_STRING, self.ID_OPEN_LOG, "Open log")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, self.ID_EXIT, "Exit")
 
@@ -542,12 +549,23 @@ class WindowsTrayIcon:
             self._on_toggle_startup()
         elif cmd == self.ID_EXIT:
             self._on_exit()
+        elif cmd == self.ID_OPEN_LOG and self._on_open_log is not None:
+            self._on_open_log()
         elif self.ID_DPI_BASE <= cmd < self.ID_DPI_BASE + 10:
             self._on_select_dpi(cmd - self.ID_DPI_BASE)
         elif self.ID_POLL_BASE <= cmd < self.ID_POLL_BASE + 20000:
             self._on_select_polling(cmd - self.ID_POLL_BASE)
 
     def _wndproc(self, hwnd, msg, wparam, lparam):
+        """Window procedure of the tray icon. An exception here would only be printed to a
+        console pythonw does not have (the click would just do nothing), so it is logged."""
+        try:
+            return self._handle_message(hwnd, msg, wparam, lparam)
+        except Exception as exc:
+            diagnostics.log_exception(f"Tray icon: handling message 0x{msg:04X} failed", exc)
+            return 0 if msg in (WM_TRAY, WM_UPDATE_ICON) else user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    def _handle_message(self, hwnd, msg, wparam, lparam):
         if msg == WM_TRAY:
             event = lparam & 0xFFFF
             if event in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):

@@ -24,10 +24,11 @@ import tkinter as tk
 from typing import Callable, List, Optional, Tuple
 import winreg
 
+from . import diagnostics
 from .ui import icons, theme
 from .ui.color_picker import open_color_popover
 from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
-from .lighting import (LightingConfig, Preset, color_at, config_dir, frames_for, load_config, loop_seconds,
+from .lighting import (LightingConfig, Preset, color_at, frames_for, load_config, loop_seconds,
                       save_config)
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from .battery_estimate import BatteryHistory
@@ -47,6 +48,7 @@ from .device.protocol import (
     MAX_STAGES,
     SAGA_PRO_PIDS,
     SAVED_SLOT,
+    WIRED_PIDS,
     SUPPORTED_POLLING_RATES,
     VENDOR_ID,
     clamp_dpi,
@@ -88,8 +90,10 @@ NO_REPLY_RETRY_MS = 2000     # no answer (usually a re-sync): ask again this muc
 NO_REPLY_RETRIES = 3         # ...this many times before showing the mouse as out of reach
 LIVE_PREVIEW_FPS = 15        # live colors streamed while the Lighting page is open
 LIGHT_SAVE_DELAY_MS = 500    # lighting.json is written this long after the last change
-ERROR_LOG_NAME = "error.log"   # in %APPDATA%\PulsefireSagaProControl, next to lighting.json
-ERROR_LOG_MAX_BYTES = 256 * 1024
+# Self-repairs, each written to the diagnostics log (diagnostics.py)
+REFRESH_STUCK_S = 60         # a read of the mouse takes ~1 s: after this long, start over
+WINDOW_FIX_DELAY_MS = 300    # a window smaller than its content is put back after this long...
+WINDOW_FIX_MIN_GAP_S = 10    # ...at most this often, so the app never fights Windows in a loop
 PAGE_DASHBOARD, PAGE_LIGHTING = 0, 1
 
 # Two-column dashboard (96-DPI pixels; scaled with the display):
@@ -399,6 +403,15 @@ class SagaProApp:
         # Refreshes run one at a time; a request during one runs right after it.
         self._refresh_inflight = False
         self._refresh_queued: Optional[bool] = None   # queued request's `silent`, None = none
+        self._refresh_gen = 0                         # newest refresh; a stuck older one is ignored
+        self._refresh_started = 0.0
+        # Diagnostics log (diagnostics.py): states written only when they change
+        self._mouse_log = diagnostics.Changes("Mouse")
+        self._stream_log = diagnostics.Changes("Live preview on the mouse")
+        self._usb_log = diagnostics.Changes("USB")      # one line per plug, not one per interface
+        self._size_fix_job: Optional[str] = None
+        self._last_size_fix = -WINDOW_FIX_MIN_GAP_S
+        self._started_at = time.monotonic()
         # Re-read sequence after a USB plug/unplug (index into LINK_RETRY_DELAYS_MS)
         self._link_step: Optional[int] = None
         self._link_after_id: Optional[str] = None
@@ -453,6 +466,7 @@ class SagaProApp:
         # Minimized or restored: the Lighting animation and the live preview only run while seen.
         self.root.bind("<Map>", self._on_root_map, add="+")
         self.root.bind("<Unmap>", self._on_root_map, add="+")
+        self.root.bind("<Configure>", self._on_root_configure, add="+")
         self.root.report_callback_exception = self._on_callback_error
         self.ui = Ui(self.root)
         self._set_window_icon()
@@ -481,6 +495,7 @@ class SagaProApp:
             on_exit=lambda: self._call_soon(self.quit_app),
             get_menu_spec=self._build_tray_menu_spec,
             on_hid_change=self._on_hid_change,
+            on_open_log=lambda: self._call_soon(self.open_log),
         )
         self.tray.start()
 
@@ -749,20 +764,25 @@ class SagaProApp:
         """A bug in a Tk callback: keep the app running, log the traceback, say so in the status bar.
         (Under pythonw there is no console, so Tk's default report would be invisible.)"""
         text = "".join(traceback.format_exception(exc_type, exc, tb))
-        try:
-            os.makedirs(config_dir(), exist_ok=True)
-            path = os.path.join(config_dir(), ERROR_LOG_NAME)
-            mode = "w" if os.path.exists(path) and os.path.getsize(path) > ERROR_LOG_MAX_BYTES else "a"
-            with open(path, mode, encoding="utf-8") as f:
-                f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')}\n{text}\n")
-        except OSError:
-            pass
+        diagnostics.log(f"Error in the window:\n{text}")
         if sys.stderr is not None:
             sys.stderr.write(text)
         try:
-            self._set_status(f"Unexpected error: {exc} (details in {ERROR_LOG_NAME})", kind="error")
+            self._set_status(f"Unexpected error: {exc} (tray menu > Open log)", kind="error")
         except Exception:
             pass
+
+    def open_log(self) -> None:
+        """Tray menu > Open log: the diagnostics log in the default text editor."""
+        path = diagnostics.log_path() or diagnostics.default_path()
+        diagnostics.log("Log opened from the tray menu")
+        try:
+            if not os.path.exists(path):
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                open(path, "a", encoding="utf-8").close()
+            os.startfile(path)
+        except OSError as exc:
+            self._set_status(f"Could not open the log: {exc}", kind="error")
 
     # ---- Apply live / Save to mouse: only when they would change something ------------------
 
@@ -999,6 +1019,7 @@ class SagaProApp:
             try:
                 job()
             except Exception as exc:
+                diagnostics.log_exception(f"Lighting job {_key!r} failed", exc)
                 self._call_soon(lambda e=str(exc): self._set_status(f"Lighting failed: {e}", kind="error"))
             finally:
                 self._light_busy = False
@@ -1059,8 +1080,11 @@ class SagaProApp:
             t = ((now - t0) / loop_seconds(preset.speed)) % 1.0 if preset.spec.animated else 0.0
             try:
                 self.device.send_live_color(color_at(preset, t))
+                if failures:
+                    self._stream_log.note("sending again")
                 failures = 0
-            except Exception:
+            except Exception as exc:
+                self._stream_log.note(f"failed: {exc!r}")
                 failures += 1
                 time.sleep(min(3.0, 0.4 * failures))
                 continue
@@ -1083,9 +1107,28 @@ class SagaProApp:
 
     def _poll_tick(self) -> None:
         self._poll_job = None
-        if not self._exiting:
+        if self._exiting:
+            return
+        try:
+            self._check_refresh_stuck()
             self.refresh_async(silent=True)
-            self._schedule_poll()
+        except Exception as exc:
+            diagnostics.log_exception("Regular read of the mouse failed to start", exc)
+        finally:
+            self._schedule_poll()       # whatever happened, the next one stays scheduled
+
+    def _check_refresh_stuck(self) -> None:
+        """A read of the mouse takes about a second. One still running after a minute is stuck:
+        log where every thread is, and let a new one start."""
+        if not self._refresh_inflight:
+            return
+        running = time.monotonic() - self._refresh_started
+        if running < REFRESH_STUCK_S:
+            return
+        diagnostics.log(f"Reading the mouse has been running for {running:.0f} s: starting over. "
+                        f"Where each thread is:\n{diagnostics.thread_stacks()}")
+        self._refresh_inflight = False
+        self._refresh_queued = None
 
     def refresh_async(self, silent: bool = False) -> None:
         if self._refresh_inflight:
@@ -1093,11 +1136,21 @@ class SagaProApp:
             self._refresh_queued = silent if self._refresh_queued is None else (self._refresh_queued and silent)
             return
         self._refresh_inflight = True
+        self._refresh_gen += 1
+        self._refresh_started = time.monotonic()
         if not silent:
             self._set_status("Reading mouse state...", kind="busy")
-        threading.Thread(target=self._refresh_worker, args=(silent,), daemon=True).start()
+        threading.Thread(target=self._refresh_worker, args=(silent, self._refresh_gen), name="refresh",
+                         daemon=True).start()
 
-    def _refresh_worker(self, silent: bool) -> None:
+    def _record_battery(self, bat: BatteryInfo) -> None:
+        """Battery history for the estimates: a problem there never stops the reading."""
+        try:
+            self.battery_history.record(bat.level, bat.charge)
+        except Exception as exc:
+            diagnostics.log_exception("Recording the battery reading failed", exc)
+
+    def _refresh_worker(self, silent: bool, gen: int = 0) -> None:
         ok = False        # True once battery and settings were read from an awake mouse
         answered = False  # True once the mouse or the dongle answered at all
         try:
@@ -1113,11 +1166,12 @@ class SagaProApp:
                     self.connected = True
                     self.asleep = True
                     self.conn_label = f"{dev_info.connection_label} (Asleep)"
+                self._mouse_log.note(f"asleep ({dev_info.connection_label})")
                 self._call_soon(lambda: self._sync_ui_from_state(silent=silent))
                 return
 
             bat = self.device.read_battery()
-            self.battery_history.record(bat.level, bat.charge)
+            self._record_battery(bat)
             table = self.device.read_dpi_table()
             light: Optional[LightingState] = None
             if not silent and not self._light_busy:
@@ -1134,8 +1188,10 @@ class SagaProApp:
                 if light is not None:
                     self.light_state = light
             ok = True
+            self._mouse_log.note(f"answering ({dev_info.connection_label})")
             self._call_soon(lambda: self._sync_ui_from_state(silent=silent))
         except DeviceNotFoundError:
+            self._mouse_log.note("not connected")
             self.link_watcher.watch(None)
             with self.state_lock:
                 self.connected = False
@@ -1144,12 +1200,20 @@ class SagaProApp:
                 self.battery = None
             self._call_soon(lambda: self._sync_ui_from_state(silent=silent, err="Mouse not connected."))
         except NoReplyError as exc:
+            self._mouse_log.note(f"no reply ({exc})")
             self._call_soon(lambda e=str(exc): self._after_no_reply(silent, e))
         except HidError as exc:
+            self._mouse_log.note(f"error ({exc})")
             self._call_soon(lambda e=str(exc): self._sync_ui_from_state(silent=silent, err=e))
+        except Exception as exc:
+            # A bug: log it and say so; the next regular read (30 s) tries again.
+            self._mouse_log.note(f"unexpected error ({exc!r})")
+            diagnostics.log_exception("Reading the mouse failed", exc)
+            self._call_soon(lambda e=str(exc): self._sync_ui_from_state(
+                silent=silent, err=f"Unexpected error: {e} (tray menu > Open log)"))
         finally:
             if not self._exiting:
-                self._call_soon(lambda: self._refresh_done(ok or answered))
+                self._call_soon(lambda: self._refresh_done(ok or answered, gen))
 
     def _after_no_reply(self, silent: bool, err: str) -> None:
         """Nothing came back. Almost always the 2.4 GHz link re-syncing (~1.6 s), so ask again a
@@ -1179,7 +1243,10 @@ class SagaProApp:
         self._no_reply_job = None
         self.refresh_async(silent=silent)
 
-    def _refresh_done(self, ok: bool) -> None:
+    def _refresh_done(self, ok: bool, gen: Optional[int] = None) -> None:
+        if gen is not None and gen != self._refresh_gen:
+            diagnostics.log("A read of the mouse given up as stuck has finished after all")
+            return
         self._refresh_inflight = False
         if ok:
             self._no_reply_count = 0
@@ -1219,6 +1286,8 @@ class SagaProApp:
     def _link_changed(self, up: bool) -> None:
         if self._exiting:
             return
+        if up != self._link_up:
+            diagnostics.log(f"2.4 GHz link {'up' if up else 'down'}")
         self._link_up = up
         cancel_after(self.root, self._link_lost_job)
         cancel_after(self.root, self._link_back_job)
@@ -1253,8 +1322,11 @@ class SagaProApp:
         path = device_path.upper()
         if f"VID_{VENDOR_ID:04X}" not in path:
             return
-        if not any(f"PID_{pid:04X}" in path for pid in SAGA_PRO_PIDS):
+        pid = next((p for p in SAGA_PRO_PIDS if f"PID_{p:04X}" in path), None)
+        if pid is None:
             return
+        what = "USB cable" if pid in WIRED_PIDS else "2.4 GHz dongle"
+        self._usb_log.note(f"{what} {'plugged in' if arrived else 'removed'}")
         if not self._exiting:
             self._call_soon(self._start_link_refresh)
 
@@ -1415,8 +1487,10 @@ class SagaProApp:
                 note = f" (mouse capped polling to {confirmed.polling_rate} Hz in this mode)"
             prefix = "Saved to mouse" if save_onboard else "Applied live"
             msg = f"{prefix} · {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
+            diagnostics.log(msg)
             self._call_soon(lambda: self._after_write_ok(msg, confirmed, save_onboard))
         except Exception as exc:
+            diagnostics.log(f"DPI {'save' if save_onboard else 'apply'} failed: {exc!r}")
             self._call_soon(lambda e=str(exc): self._after_write_failed(e))
 
     def _after_write_ok(self, msg: str, confirmed: DpiTable, saved: bool) -> None:
@@ -1522,21 +1596,63 @@ class SagaProApp:
         self._update_stream()
         if refresh:
             self.refresh_async()
+        self.root.after(250, self._log_window_shown)
+
+    def _log_window_shown(self) -> None:
+        if self._exiting or not self._window_visible():
+            return
+        diagnostics.log(f"Window opened: {self.root.winfo_width()}x{self.root.winfo_height()} at "
+                        f"{self.root.winfo_x()},{self.root.winfo_y()}, content "
+                        f"{self.root.winfo_reqwidth()}x{self.root.winfo_reqheight()}")
 
     def hide_window(self) -> None:
         self.root.withdraw()
         self.lighting_page.hide()
         self._update_stream()
 
+    # ---- window size guard ------------------------------------------------------------
+
+    def _window_too_small(self, width: int, height: int) -> bool:
+        """The window is not resizable: it should always be as big as its content."""
+        return (width < self.root.winfo_reqwidth() * 0.8 or height < self.root.winfo_reqheight() * 0.8)
+
+    def _on_root_configure(self, e: tk.Event) -> None:
+        if e.widget is not self.root or self._exiting or self._size_fix_job is not None:
+            return
+        if self._window_visible() and self._window_too_small(e.width, e.height):
+            # Checked again a moment later: while the window is being laid out it can be
+            # smaller than its content for an instant.
+            self._size_fix_job = self.root.after(WINDOW_FIX_DELAY_MS, self._fix_window_size)
+
+    def _fix_window_size(self) -> None:
+        """Once the window came up as a bare title bar and stayed so (cause unknown). Put back
+        the size of its content, keep its position, and write down what was seen."""
+        self._size_fix_job = None
+        if self._exiting or not self._window_visible():
+            return
+        w, h = self.root.winfo_width(), self.root.winfo_height()
+        if not self._window_too_small(w, h):
+            return
+        now = time.monotonic()
+        if now - self._last_size_fix < WINDOW_FIX_MIN_GAP_S:
+            return                    # never fight Windows in a loop
+        self._last_size_fix = now
+        x, y = self.root.winfo_x(), self.root.winfo_y()
+        diagnostics.log(f"Window was {w}x{h} (geometry {self.root.geometry()}), its content needs "
+                        f"{self.root.winfo_reqwidth()}x{self.root.winfo_reqheight()}: size restored")
+        self.root.geometry("")        # forget the odd size: back to the size of the content...
+        self.root.geometry(f"+{x}+{y}")   # ...where the window is now
+
     def quit_app(self) -> None:
         if self._exiting:
             return
+        diagnostics.log(f"Exit after {(time.monotonic() - self._started_at) / 60:.0f} min")
         self._exiting = True
         if self._light_save_id is not None:
             self.root.after_cancel(self._light_save_id)
             self._save_light_cfg()
         for job in (self._actions_job, self._link_lost_job, self._link_back_job, self._no_reply_job,
-                    self._link_after_id, self._poll_job):
+                    self._link_after_id, self._poll_job, self._size_fix_job):
             cancel_after(self.root, job)
         self._stream_src = None
         self._stream_wake.set()
@@ -1551,24 +1667,35 @@ class SagaProApp:
         self.root.mainloop()
 
 
+def _ensure_shortcuts_logged() -> None:
+    written = ensure_shortcuts(LAUNCHER, APP_ICON_FILE, APP_USER_MODEL_ID)
+    if written:
+        diagnostics.log("Shortcut written: " + ", ".join(written))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=APP_NAME)
     parser.add_argument("--minimized", action="store_true", help="Start minimized in the system tray")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     args = parser.parse_args()
+    diagnostics.start()
+    diagnostics.install_hooks()
 
     # Prevent duplicate tray icons
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     mutex = kernel32.CreateMutexW(None, False, "Local\\PulsefireSagaProControlMutex")
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        diagnostics.log("Started again while already running: this second copy closed itself")
         return
+    diagnostics.log(f"Start | {diagnostics.system_summary(__version__)} | "
+                    f"{'in the tray' if args.minimized else 'window open'} | {ROOT_DIR}")
 
     # Older versions started app.py from the main folder: point Start with Windows at the launcher.
     registered = registered_startup_command()
     if registered is not None and registered != startup_command():
+        diagnostics.log("Start with Windows updated to the current launcher")
         set_startup_enabled(True)
-    threading.Thread(target=ensure_shortcuts, args=(LAUNCHER, APP_ICON_FILE, APP_USER_MODEL_ID),
-                     name="shortcuts", daemon=True).start()
+    threading.Thread(target=_ensure_shortcuts_logged, name="shortcuts", daemon=True).start()
 
     try:
         app = SagaProApp(start_minimized=args.minimized)

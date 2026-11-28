@@ -28,6 +28,7 @@ import time
 from dataclasses import dataclass
 from typing import Dict, List, Optional
 
+from . import diagnostics
 from .device.protocol import ChargeStatus
 from .lighting import config_dir
 
@@ -120,6 +121,7 @@ class BatteryHistory:
         self._lock = threading.Lock()
         self._entries: List[list] = []        # [time, level, kind, seen_change (0/1)]
         self._last_seen: Optional[tuple] = None   # (time, level, kind) of the last reading this run
+        self._unsaved = False                     # the last save failed: try again
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -141,25 +143,36 @@ class BatteryHistory:
             prev = self._last_seen
             self._last_seen = (now, level, kind)
             last = self._entries[-1] if self._entries else None
-            if last is not None and last[1] == level and last[2] == kind:
+            changed = last is None or last[1] != level or last[2] != kind
+            if not changed and not self._unsaved:
                 return
-            # The change happened since the previous reading, a moment ago: its time is right.
-            seen = int(prev is not None and now - prev[0] <= CONTINUOUS_S)
-            self._entries.append([round(now, 1), level, kind, seen])
-            cutoff = now - KEEP_SECONDS
-            self._entries = [e for e in self._entries if e[0] >= cutoff][-KEEP_ENTRIES:]
+            if changed:
+                # The change happened since the previous reading, a moment ago: its time is right.
+                seen = int(prev is not None and now - prev[0] <= CONTINUOUS_S)
+                self._entries.append([round(now, 1), level, kind, seen])
+                cutoff = now - KEEP_SECONDS
+                self._entries = [e for e in self._entries if e[0] >= cutoff][-KEEP_ENTRIES:]
             entries = list(self._entries)
-        self._save(entries)
+            was_unsaved = self._unsaved
+        err = self._save(entries)
+        with self._lock:
+            self._unsaved = err is not None
+        # A failed save is tried again on the next reading (every 30 s), logged once.
+        if err is not None and not was_unsaved:
+            diagnostics.log(f"Could not save the battery history, trying again with the next reading: {err!r}")
+        elif err is None and was_unsaved:
+            diagnostics.log("Battery history saved again")
 
-    def _save(self, entries: List[list]) -> None:
+    def _save(self, entries: List[list]) -> Optional[OSError]:
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
             tmp = self.path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({"version": 1, "entries": entries}, f, separators=(",", ":"))
             os.replace(tmp, self.path)
-        except OSError:
-            pass          # only costs the history of this run
+            return None
+        except OSError as exc:
+            return exc        # for example the file held open by another program for a moment
 
     # ---- estimates ----------------------------------------------------------------------
 

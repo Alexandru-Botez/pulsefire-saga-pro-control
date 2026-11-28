@@ -60,6 +60,13 @@ class ShortcutTests(unittest.TestCase):
 
 
 class StartupCommandTests(unittest.TestCase):
+    def setUp(self):
+        # main() starts the diagnostics log and its crash hooks: keep both out of the tests
+        for patcher in (mock.patch.object(A.diagnostics, "start"),
+                        mock.patch.object(A.diagnostics, "install_hooks")):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
     def test_start_with_windows_runs_the_launcher(self):
         cmd = A.startup_command()
         self.assertIn(f'"{A.LAUNCHER}"', cmd)
@@ -78,6 +85,17 @@ class StartupCommandTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 A.main()
         self.assertEqual(calls, [True])
+
+    def test_main_starts_the_diagnostics_log(self):
+        with mock.patch.object(A, "registered_startup_command", A.startup_command), \
+                mock.patch.object(A, "ensure_shortcuts", lambda *a: None), \
+                mock.patch.object(A, "SagaProApp", side_effect=SystemExit), \
+                mock.patch.object(sys, "argv", ["PulsefireSagaPro.pyw"]), \
+                mock.patch.object(A.ctypes, "get_last_error", lambda: 0):
+            with self.assertRaises(SystemExit):
+                A.main()
+        A.diagnostics.start.assert_called_once_with()
+        A.diagnostics.install_hooks.assert_called_once_with()
 
     def test_current_entry_is_left_alone(self):
         calls = []

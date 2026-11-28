@@ -536,6 +536,92 @@ class AppTests(unittest.TestCase):
         path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "battery_history.json")
         self.assertTrue(os.path.exists(path))
 
+    # ---- diagnostics log and self-repairs ----
+
+    def start_log(self) -> str:
+        path = os.path.join(os.environ["APPDATA"], "test-diagnostics.log")
+        A.diagnostics.start(path)
+        self.addCleanup(A.diagnostics.stop)
+        return path
+
+    def read_log(self, path: str) -> str:
+        if not os.path.exists(path):
+            return ""
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+
+    def refresh_now(self, app: A.SagaProApp) -> None:
+        app.refresh_async(silent=True)
+        self.assertTrue(pump(app.root, 3, until=lambda: not app._refresh_inflight))
+
+    def test_mouse_states_are_logged_when_they_change(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        self.refresh_now(app)
+        self.refresh_now(app)
+        self.assertEqual(self.read_log(log), "")                     # still answering: nothing new
+        self.mouse.link = False
+        self.refresh_now(app)
+        self.mouse.connected = False
+        self.refresh_now(app)
+        text = self.read_log(log)
+        self.assertIn("Mouse: asleep (Wired USB-C)  (previous state seen 3 times)", text)
+        self.assertIn("Mouse: not connected", text)
+
+    def test_window_shrunk_to_a_title_bar_is_put_back(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        app.show_window(refresh=False)
+        pump(app.root, 0.3)
+        want = (app.root.winfo_reqwidth(), app.root.winfo_reqheight())
+        app.root.geometry("140x40")
+        self.assertTrue(pump(app.root, 2, until=lambda: (app.root.winfo_width(), app.root.winfo_height()) == want),
+                        (app.root.winfo_width(), app.root.winfo_height(), want))
+        self.assertIn("Window was 140x40", self.read_log(log))
+        self.assertIn("size restored", self.read_log(log))
+
+    def test_regular_reads_survive_a_failure_to_start_one(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        with mock.patch.object(app, "refresh_async", side_effect=RuntimeError("can't start new thread")):
+            app._poll_tick()
+        self.assertIsNotNone(app._poll_job)                           # the next one is scheduled
+        self.assertIn("Regular read of the mouse failed to start", self.read_log(log))
+        self.assertIn("RuntimeError: can't start new thread", self.read_log(log))
+
+    def test_stuck_read_is_given_up_and_logged(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        app._refresh_inflight = True                                  # a read that never ends...
+        app._refresh_started = time.monotonic() - A.REFRESH_STUCK_S - 1
+        stuck_gen = app._refresh_gen
+        app._poll_tick()                                              # ...is replaced by a new one
+        self.assertIn("starting over", self.read_log(log))
+        self.assertIn("Thread MainThread:", self.read_log(log))
+        self.assertTrue(pump(app.root, 3, until=lambda: not app._refresh_inflight))
+        app._refresh_inflight = True
+        app._refresh_done(True, stuck_gen)                            # the stuck one ends late:
+        self.assertTrue(app._refresh_inflight)                        # it changes nothing
+        app._refresh_inflight = False
+
+    def test_battery_history_problem_never_stops_the_reading(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        with mock.patch.object(app.battery_history, "record", side_effect=ValueError("broken")):
+            app.battery = None
+            self.refresh_now(app)
+        self.assertEqual(app.battery.level, 76)
+        self.assertIn("Recording the battery reading failed", self.read_log(log))
+
+    def test_open_log_from_the_tray(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        with mock.patch.object(A.os, "startfile", create=True) as startfile:
+            app.open_log()
+        startfile.assert_called_once_with(log)
+        self.assertIn("Log opened from the tray menu", self.read_log(log))
+        self.assertIsNotNone(A.WindowsTrayIcon.call_args.kwargs.get("on_open_log"))
+
     def test_save_dpi_writes_live_and_onboard(self):
         app = self.start(FakeMouse())
         app.apply_settings_async(save_onboard=True)

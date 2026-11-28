@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 from saga_pro import battery_estimate as B
+from saga_pro import diagnostics
 from saga_pro.device.protocol import ChargeStatus
 
 D, C, F = ChargeStatus.NOT_CHARGING, ChargeStatus.CHARGING, ChargeStatus.FULLY_CHARGED
@@ -101,6 +102,23 @@ class BatteryEstimateTests(unittest.TestCase):
                  (23 * 60, True, "~25 min"), (82 * 60, True, "~1 h 20 min"), (2 * H, True, "~2 h")]
         for seconds, fine, text in cases:
             self.assertEqual(B.format_duration(seconds, fine), text, seconds)
+
+    def test_failed_save_is_tried_again_and_logged(self):
+        log = os.path.join(os.path.dirname(self.path), "diagnostics.log")
+        diagnostics.start(log)
+        self.addCleanup(diagnostics.stop)
+        os.makedirs(self.path + ".tmp")                             # blocks the save
+        self.hist.record(80, D, T0)
+        self.hist.record(80, D, T0 + 30)                            # same reading, still failing
+        self.assertFalse(os.path.exists(self.path))
+        os.rmdir(self.path + ".tmp")
+        self.hist.record(80, D, T0 + 60)                            # same reading: saved now
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(len(json.load(f)["entries"]), 1)
+        with open(log, encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(text.count("Could not save the battery history"), 1)      # logged once
+        self.assertIn("Battery history saved again", text)
 
     def test_bad_file_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as f:
