@@ -5,23 +5,28 @@ Features:
   - DPI stages (200–26,000 in 50 DPI steps, up to 5 stages + indicator colors)
   - Polling rate (125 / 250 / 500 / 1000 / 2000 / 4000 Hz)
   - Live apply AND save to mouse onboard memory
+  - Scroll-wheel LED: on/off, brightness, effects and presets (Lighting page)
   - Optional Start with Windows (standard Startup shortcut)
 """
 
 import argparse
+from collections import OrderedDict
 import ctypes
 from ctypes import wintypes
 import os
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import colorchooser
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 import winreg
 
 import icons
 import theme
-from hid_win32 import DeviceNotFoundError, HidError, NoReplyError, SagaProDevice
+from hid_win32 import DeviceNotFoundError, HidError, LightingState, NoReplyError, SagaProDevice
+from lighting import Preset, color_at, frames_for, load_config, loop_seconds, save_config
+from lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from protocol import (
     BatteryInfo,
     ChargeStatus,
@@ -30,8 +35,11 @@ from protocol import (
     DPI_STEP,
     DpiStage,
     DpiTable,
+    LIGHT_MODE_OFF,
+    LIVE_SLOT,
     MAX_STAGES,
     SAGA_PRO_PIDS,
+    SAVED_SLOT,
     SUPPORTED_POLLING_RATES,
     VENDOR_ID,
     clamp_dpi,
@@ -62,6 +70,9 @@ POLL_INTERVAL_MS = 30000  # 30s battery & connection refresh
 # After the cable or the dongle is plugged in or out, re-read the mouse after each of
 # these delays until one read succeeds: switching to 2.4 GHz takes the mouse a moment.
 LINK_RETRY_DELAYS_MS = (600, 1500, 3000, 6000)
+LIVE_PREVIEW_FPS = 15        # live colors streamed while the Lighting page is open
+LIGHT_SAVE_DELAY_MS = 500    # lighting.json is written this long after the last change
+PAGE_DASHBOARD, PAGE_LIGHTING = 0, 1
 
 # Two-column dashboard (96-DPI pixels; scaled with the display):
 # left = battery, polling rate, startup · right = DPI stages and the apply buttons.
@@ -75,6 +86,7 @@ INNER_WIDTH = RIGHT_WIDTH - 2 * CARD_PAD_X   # DPI stage rows
 RING_SIZE = 96
 SECTION_GAP = 12
 HEADER_IMAGE_HEIGHT = 52   # product picture next to the title
+ACTIONS_LIVE_WIDTH = 200   # "Apply live" button; "Save to mouse" takes the rest of the column
 ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
@@ -309,6 +321,16 @@ class SagaProApp:
         self._link_step: Optional[int] = None
         self._link_after_id: Optional[str] = None
         self._link_waiting = False
+        # Lighting: saved presets, last state read from the mouse, one worker for device jobs
+        self.light_cfg = load_config()
+        self.light_state: Optional[LightingState] = None
+        self._light_save_id: Optional[str] = None
+        self._light_jobs: "OrderedDict[str, Callable[[], None]]" = OrderedDict()
+        self._light_cv = threading.Condition()
+        self._light_busy = False
+        # Live preview stream: (preset, clock origin) to play, or None when stopped
+        self._stream_src: Optional[Tuple[Preset, float]] = None
+        self._stream_wake = threading.Event()
 
         # Enable DPI awareness for sharp text & tray icons
         try:
@@ -329,9 +351,12 @@ class SagaProApp:
         self.active_stage_var = tk.IntVar(value=0)
         self.polling_var = tk.IntVar(value=1000)
         self.startup_var = tk.BooleanVar(value=is_startup_enabled())
+        self.page_var = tk.IntVar(value=PAGE_DASHBOARD)
         self.stage_rows: List[StageRow] = []
 
         self._build_ui()
+        threading.Thread(target=self._light_worker_loop, daemon=True).start()
+        threading.Thread(target=self._stream_loop, daemon=True).start()
 
         if not start_minimized:
             self.show_window(refresh=False)
@@ -378,10 +403,17 @@ class SagaProApp:
 
         self._build_header(outer)
 
+        # Both pages share one grid cell; the header switch raises one over the other,
+        # so the window keeps its size.
+        pages = tk.Frame(outer, bg=theme.BG)
+        pages.pack(fill="x")
+        pages.grid_rowconfigure(0, weight=1)
+        pages.grid_columnconfigure(0, weight=1)
+
         # Two columns. Row 0 holds the main cards, row 1 the bottom bars, so both
         # columns always end on the same line whatever the cards' exact heights.
-        cols = tk.Frame(outer, bg=theme.BG)
-        cols.pack(fill="x")
+        cols = self.dashboard = tk.Frame(pages, bg=theme.BG)
+        cols.grid(row=0, column=0, sticky="nsew")
         cols.grid_rowconfigure(0, weight=1)
 
         left = tk.Frame(cols, bg=theme.BG)
@@ -393,11 +425,22 @@ class SagaProApp:
 
         right = tk.Frame(cols, bg=theme.BG)
         right.grid(row=0, column=1, sticky="n", padx=(px(COLUMN_GAP), 0))
-        self._build_dpi_card(right).pack()
+        self._dpi_card = self._build_dpi_card(right)
+        self._dpi_card.pack()
 
         self._build_startup_bar(cols).grid(row=1, column=0, sticky="s", pady=(px(SECTION_GAP), 0))
         self._build_actions(cols).grid(row=1, column=1, sticky="s", padx=(px(COLUMN_GAP), 0),
                                        pady=(px(SECTION_GAP), 0))
+
+        self.lighting_page = LightingPage(pages, ui, self, self.light_cfg,
+                                          self._load_mouse_photo(PREVIEW_IMAGE_HEIGHT),
+                                          LEFT_WIDTH, RIGHT_WIDTH, COLUMN_GAP, CARD_PAD_X, ACTIONS_LIVE_WIDTH,
+                                          SECTION_GAP)
+        self.lighting_page.frame.grid(row=0, column=0, sticky="nsew")
+        cols.tkraise()
+        # Lighting cards exactly as tall as the dashboard's card row (the DPI card)
+        self.root.update_idletasks()
+        self.lighting_page.fit_height(self._dpi_card.body.winfo_reqheight() + 2 * px(16))
 
         # Footer: status line across the whole window
         footer = tk.Frame(outer, bg=theme.BG)
@@ -417,6 +460,9 @@ class SagaProApp:
         self._logo = self._header_image()
         tk.Label(hdr, image=self._logo, bg=theme.BG, bd=0).pack(side="left")
         make_label(hdr, ui, "PULSEFIRE SAGA PRO", "title", theme.TEXT, theme.BG).pack(side="left", padx=(px(14), 0))
+        self.page_seg = Segmented(hdr, ui, [(PAGE_DASHBOARD, "Performance"), (PAGE_LIGHTING, "Lighting")],
+                                  self.page_var, self._on_page_change, width=232, height=34, bg=theme.BG)
+        self.page_seg.pack(side="left", padx=(px(28), 0))
         self.refresh_btn = Button(hdr, ui, ui.icon("refresh"), self.refresh_async, variant="icon",
                                   width=32, height=32, radius=8, bg=theme.BG)
         self.refresh_btn.pack(side="right")
@@ -425,7 +471,15 @@ class SagaProApp:
 
     def _header_image(self) -> tk.PhotoImage:
         """Product picture for the header, pre-scaled per display scale (assets/header_mouse_<h>.png)."""
-        want = self.ui.px(HEADER_IMAGE_HEIGHT)
+        photo = self._load_mouse_photo(HEADER_IMAGE_HEIGHT)
+        if photo is not None:
+            return photo
+        logo_px = self.ui.px(36)   # assets missing: fall back to the app icon
+        return self.ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
+
+    def _load_mouse_photo(self, height: int) -> Optional[tk.PhotoImage]:
+        """The assets/header_mouse_<h>.png closest to `height` (96-DPI px) at this display scale."""
+        want = self.ui.px(height)
         sizes = []
         try:
             for name in os.listdir(ASSETS_DIR):
@@ -442,8 +496,7 @@ class SagaProApp:
                 return tk.PhotoImage(master=self.root, file=os.path.join(ASSETS_DIR, f"header_mouse_{best}.png"))
             except tk.TclError:
                 pass
-        logo_px = self.ui.px(36)   # assets missing: fall back to the app icon
-        return self.ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
+        return None
 
     def _build_battery_card(self, parent: tk.Widget) -> Card:
         """Battery ring with charge state, plus active DPI and polling rate tiles."""
@@ -520,7 +573,7 @@ class SagaProApp:
     def _build_actions(self, parent: tk.Widget) -> tk.Frame:
         ui, px = self.ui, self.ui.px
         actions = tk.Frame(parent, bg=theme.BG)
-        live_w, gap = 200, 10
+        live_w, gap = ACTIONS_LIVE_WIDTH, 10
         self.apply_live_btn = Button(actions, ui, "Apply live", lambda: self.apply_settings_async(save_onboard=False),
                                      variant="secondary", width=live_w, height=40)
         self.apply_live_btn.pack(side="left")
@@ -572,6 +625,169 @@ class SagaProApp:
         set_startup_enabled(new_val)
         self.startup_var.set(is_startup_enabled())
 
+    def set_status(self, msg: str, kind: str = "info") -> None:
+        self._set_status(msg, kind)
+
+    # ---- pages ----------------------------------------------------------------------
+
+    def _on_page_change(self, page: int) -> None:
+        if page == PAGE_LIGHTING:
+            self.lighting_page.show()
+            if self.light_cfg.enabled and self.light_cfg.preview_on_mouse:
+                self._set_status("Previewing on the mouse · Apply live or Save to mouse to keep the effect.")
+        else:
+            self.lighting_page.hide()
+            self.dashboard.tkraise()
+        self._update_stream()
+
+    # ---- lighting ---------------------------------------------------------------------
+
+    def lighting_changed(self, what: str) -> None:
+        """Called by the Lighting page after every change it made to self.light_cfg."""
+        cfg = self.light_cfg
+        if what == "enabled":
+            if cfg.enabled:
+                preset, bri = cfg.active.copy(), cfg.brightness
+                self._submit_light("upload", lambda: self._light_upload_job(preset, bri, save=False, quiet=True))
+                self._set_status("Lights on · loading the effect...", kind="busy")
+            else:
+                self._submit_light("upload", self._light_off_job)
+                self._set_status("Lights off (live) · Save to mouse to keep them off.", kind="ok")
+        elif what in ("brightness", "brightness_final"):
+            bri = cfg.brightness
+            self._submit_light("brightness", lambda: self.device.write_brightness(bri, LIVE_SLOT))
+        if what != "brightness":
+            self._schedule_light_save()
+        self._update_stream()
+
+    def lighting_apply(self, save: bool) -> None:
+        cfg = self.light_cfg
+        preset, bri, enabled = cfg.active.copy(), cfg.brightness, cfg.enabled
+        self.lighting_page.set_busy(True)
+        if enabled:
+            self._set_status(f"Uploading “{preset.name}”...", kind="busy")
+            self._submit_light("upload", lambda: self._light_upload_job(preset, bri, save=save))
+        else:
+            self._submit_light("upload", lambda: self._light_off_job(save=save, report=True))
+
+    def _light_upload_job(self, preset: Preset, brightness: int, save: bool, quiet: bool = False) -> None:
+        frames = frames_for(preset)
+        slots = (LIVE_SLOT, SAVED_SLOT) if save else (LIVE_SLOT,)
+        last = {"pct": -1}
+
+        def progress(slot_i: int, frac: float) -> None:
+            pct = int((slot_i + frac) / len(slots) * 100)
+            if pct // 10 != last["pct"] // 10 and len(frames) > 1:
+                last["pct"] = pct
+                self.root.after(0, lambda: self._set_status(f"Uploading “{preset.name}”... {pct}%",
+                                                            kind="busy"))
+
+        try:
+            self._ensure_awake_for_lighting()
+            for i, slot in enumerate(slots):
+                self.device.upload_frames(frames, preset.speed, slot, lambda f, i=i: progress(i, f))
+                self.device.write_brightness(brightness, slot)
+            if save:
+                msg = f"Saved to mouse · “{preset.name}” stays on after power off"
+            else:
+                msg = f"Applied live · “{preset.name}”" + ("" if quiet else " (Save to mouse to keep it)")
+            self.root.after(0, lambda: self._after_light_job(msg, "ok"))
+        except Exception as exc:
+            self.root.after(0, lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error"))
+
+    def _light_off_job(self, save: bool = False, report: bool = False) -> None:
+        try:
+            self._ensure_awake_for_lighting()
+            self.device.lights_off(LIVE_SLOT)
+            if save:
+                self.device.lights_off(SAVED_SLOT)
+            msg = "Saved to mouse · lights stay off" if save else "Lights off (live)"
+            self.root.after(0, lambda: self._after_light_job(msg, "ok", report))
+        except Exception as exc:
+            self.root.after(0, lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error"))
+
+    def _ensure_awake_for_lighting(self) -> None:
+        if not self.device.is_awake():
+            raise HidError("the mouse is asleep · move it to wake it, then try again")
+
+    def _after_light_job(self, msg: str, kind: str, report: bool = True) -> None:
+        self.lighting_page.set_busy(False)
+        if report or kind == "error":
+            self._set_status(msg, kind=kind)
+
+    def _submit_light(self, key: str, job: Callable[[], None]) -> None:
+        """Queue a lighting device job; a newer job with the same key replaces a waiting one."""
+        with self._light_cv:
+            self._light_jobs.pop(key, None)
+            self._light_jobs[key] = job
+            self._light_cv.notify()
+
+    def _light_worker_loop(self) -> None:
+        while not self._exiting:
+            with self._light_cv:
+                while not self._light_jobs and not self._exiting:
+                    self._light_cv.wait(0.5)
+                if self._exiting:
+                    return
+                _key, job = self._light_jobs.popitem(last=False)
+                self._light_busy = True
+            try:
+                job()
+            except Exception as exc:
+                self.root.after(0, lambda e=str(exc): self._set_status(f"Lighting failed: {e}", kind="error"))
+            finally:
+                self._light_busy = False
+
+    def _schedule_light_save(self) -> None:
+        if self._light_save_id is not None:
+            self.root.after_cancel(self._light_save_id)
+        self._light_save_id = self.root.after(LIGHT_SAVE_DELAY_MS, self._save_light_cfg)
+
+    def _save_light_cfg(self) -> None:
+        self._light_save_id = None
+        err = save_config(self.light_cfg)
+        if err:
+            self._set_status(f"Could not save lighting presets: {err}", kind="error")
+
+    # ---- live preview stream ----------------------------------------------------------------
+
+    def _update_stream(self) -> None:
+        """Stream the edited effect to the mouse only while it can be seen being edited."""
+        cfg = self.light_cfg
+        with self.state_lock:
+            reachable = self.connected and not self.asleep
+        on = (self.page_var.get() == PAGE_LIGHTING and self._window_visible() and cfg.enabled
+              and cfg.preview_on_mouse and reachable)
+        self._stream_src = (cfg.active, self.lighting_page.clock_origin) if on else None
+        self._stream_wake.set()
+
+    def _window_visible(self) -> bool:
+        try:
+            return self.root.state() == "normal"
+        except tk.TclError:
+            return False
+
+    def _stream_loop(self) -> None:
+        period = 1.0 / LIVE_PREVIEW_FPS
+        failures = 0
+        while not self._exiting:
+            src = self._stream_src
+            if src is None or self._light_busy:
+                self._stream_wake.wait(0.5)
+                self._stream_wake.clear()
+                continue
+            preset, t0 = src
+            now = time.monotonic()
+            t = ((now - t0) / loop_seconds(preset.speed)) % 1.0 if preset.spec.animated else 0.0
+            try:
+                self.device.send_live_color(color_at(preset, t))
+                failures = 0
+            except Exception:
+                failures += 1
+                time.sleep(min(3.0, 0.4 * failures))
+                continue
+            time.sleep(max(0.0, period - (time.monotonic() - now)))
+
     def _set_status(self, msg: str, kind: str = "info") -> None:
         icon, color = {
             "ok": ("check", theme.SUCCESS),
@@ -617,12 +833,20 @@ class SagaProApp:
 
             bat = self.device.read_battery()
             table = self.device.read_dpi_table()
+            light: Optional[LightingState] = None
+            if not silent and not self._light_busy:
+                try:
+                    light = self.device.read_lighting(LIVE_SLOT)
+                except (NoReplyError, HidError):
+                    light = None   # lighting is optional: keep the rest of the refresh
             with self.state_lock:
                 self.connected = True
                 self.asleep = False
                 self.conn_label = dev_info.connection_label
                 self.battery = bat
                 self.dpi_table = table
+                if light is not None:
+                    self.light_state = light
             ok = True
             self.root.after(0, lambda: self._sync_ui_from_state(silent=silent))
         except DeviceNotFoundError:
@@ -737,6 +961,15 @@ class SagaProApp:
             for i, stage in enumerate(table.stages):
                 self.stage_rows[i].load_stage(stage)
             self.set_active_stage(table.active_stage, enable=False)
+
+        with self.state_lock:
+            light, self.light_state = self.light_state, None
+        if light is not None and connected and not asleep:
+            before = (self.light_cfg.enabled, self.light_cfg.brightness)
+            self.lighting_page.set_device_state(light.mode != LIGHT_MODE_OFF, light.brightness)
+            if (self.light_cfg.enabled, self.light_cfg.brightness) != before:
+                self._schedule_light_save()
+        self._update_stream()
 
         if err:
             if self._link_retry_pending():
@@ -879,16 +1112,27 @@ class SagaProApp:
                 pass
         self.root.lift()
         self.root.focus_force()
+        if self.page_var.get() == PAGE_LIGHTING:
+            self.lighting_page.show()
+        self._update_stream()
         if refresh:
             self.refresh_async()
 
     def hide_window(self) -> None:
         self.root.withdraw()
+        self.lighting_page.hide()
+        self._update_stream()
 
     def quit_app(self) -> None:
         if self._exiting:
             return
         self._exiting = True
+        if self._light_save_id is not None:
+            self.root.after_cancel(self._light_save_id)
+            self._save_light_cfg()
+        self._stream_src = None
+        with self._light_cv:
+            self._light_cv.notify_all()
         self.tray.stop()
         self.device.close()
         self.root.destroy()

@@ -80,6 +80,9 @@ class Ui:
         "check": ("", "✓"),
         "error": ("", "!"),
         "sync": ("", "…"),
+        "add": ("", "+"),
+        "edit": ("", "✎"),
+        "delete": ("", "×"),
     }
 
     def icon(self, name: str) -> str:
@@ -687,6 +690,19 @@ class LogSlider(tk.Canvas):
         self.configure(bg=bg)
         self._track_color = track
         self._paint()
+
+
+class Slider(LogSlider):
+    """Same slider on a linear scale (percent values)."""
+
+    def _pos(self, v: float) -> float:
+        t = (max(self._min, min(self._max, v)) - self._min) / max(1e-9, self._max - self._min)
+        return self._x0 + (self._x1 - self._x0) * t
+
+    def _val(self, x: float) -> int:
+        t = (max(self._x0, min(self._x1, x)) - self._x0) / max(1.0, self._x1 - self._x0)
+        v = self._min + t * (self._max - self._min)
+        return int(max(self._min, min(self._max, round(v / self._step) * self._step)))
 
 
 # --------------------------------------------------------------------------- numeric field

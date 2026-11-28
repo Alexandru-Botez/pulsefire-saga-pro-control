@@ -8,6 +8,7 @@ A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for
 - **Live system tray battery percentage**: large pixel-crisp digits that fill the tray icon, styled like the Windows tray icons (white on a dark taskbar, black on a light one, switching automatically with the Windows theme; red when low, blue while charging, grey "zZ" when asleep, grey dash when disconnected). Rendered at the exact tray size for your scaling. Hover tooltip shows battery %, charging status, active DPI, polling rate and connection.
 - **DPI Control**: Up to 5 customizable stages (200–26,000 DPI in steps of 50) with indicator LED colors and quick presets. Sliders, mouse wheel and arrow keys all work.
 - **Polling Rate Control**: 125 / 250 / 500 / 1000 / 2000 / 4000 Hz.
+- **Scroll-wheel lighting** (header switch **Performance / Lighting**): lights on/off, brightness, and 7 effects (Solid, Breathing, Alternating, Wave, Spectrum, Confetti, Sunrise) with color pickers, a gradient editor with draggable stops, and speed. Effects are kept as named presets (create, rename, delete) in `%APPDATA%\PulsefireSagaProControl\lighting.json`. An animated picture of the mouse previews the effect, and while the page is open the mouse shows it live. **Apply live** uploads the effect to the mouse, which then plays it on its own with the app closed; **Save to mouse** also keeps it after the mouse is switched off.
 - **Onboard Memory Save**: Apply live or save directly to the mouse's onboard memory so settings persist even without the app running.
 - **Quick Tray Menu**: Right-click the tray icon to switch DPI stage (with LED color dots) or polling rate without opening the window. The menu follows the Windows light/dark app theme.
 - **Zero third-party native DLLs**: Uses only signed Python 3.12 stdlib + Windows built-in `hid.dll`, `setupapi.dll`, `user32.dll`, `gdi32.dll`, `shell32.dll`, `dwmapi.dll` and `uxtheme.dll`. All graphics (icons, rounded shapes) are drawn by a tiny pure-Python rasterizer (`gfx.py`).
@@ -25,6 +26,8 @@ Want a desktop shortcut? Create a shortcut to `PulsefireSagaPro.pyw` and pick `a
 | File | Purpose |
 | --- | --- |
 | `app.py` | Settings window and app logic |
+| `lighting_page.py` | Lighting page: presets, effect editor, LED preview |
+| `lighting.py` | Lighting effects, presets and their storage |
 | `widgets.py` | Custom-drawn Tk widgets (cards, buttons, segmented control, switches, sliders, battery ring) |
 | `theme.py` | Colors and battery thresholds shared by window, icon and tray |
 | `icons.py` | App icon and tray battery badge artwork |

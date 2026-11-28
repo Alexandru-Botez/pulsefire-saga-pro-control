@@ -39,9 +39,29 @@ class Command:
     DEVICE_INFO = (0x10, 0x01)
     DPI_TABLE_WRITE = (0x32, 0x01)
     DPI_TABLE_READ = (0x32, 0x02)
+    BRIGHTNESS_WRITE = (0x40, 0x01)
+    BRIGHTNESS_READ = (0x40, 0x02)
+    LIGHT_MODE_WRITE = (0x42, 0x02)
+    LIGHT_MODE_READ = (0x42, 0x03)
+    LIVE_COLOR_SETUP = (0x44, 0x01)
+    LIVE_COLOR = (0x44, 0x02)
+    FRAMES_HEADER = (0x44, 0x03)
+    FRAME_DATA = (0x44, 0x04)
     BATTERY_ALERT = (0x50, 0x01)
     BATTERY_READ = (0x50, 0x02)
     CONNECTION_READ = (0x52, 0x01)
+
+
+# ---- Lighting (one RGB zone) --------------------------------------------------------------
+# The mouse plays a looped table of colors on its own ("frame light" mode, 6): the app renders
+# one loop of an effect, uploads it frame by frame (44 03 header, 44 04 per frame), then
+# switches the slot to frame light (42 02). Slot 0 is live, slot 1 survives power cycles.
+# Mode 0 turns the LED off. 44 02 sets a live color that holds ~1.5 s unless resent.
+LIGHT_MODE_OFF = 0x00
+LIGHT_MODE_COLOR_CYCLE = 0x04   # firmware rainbow (factory default)
+LIGHT_MODE_FRAMES = 0x06
+MAX_FRAMES = 80                 # loop length NGENUITY uploads; the firmware plays it as is
+LIGHT_REPLY_IDS = (0x41, 0x43)  # the Saga Pro answers 42 03 with report 41 (the Haste 2 with 43)
 
 
 POLLING_TO_CODE = {
@@ -234,3 +254,70 @@ def encode_dpi_table(table: DpiTable, slot: int = LIVE_SLOT) -> bytes:
         payload += bytes([r & 0xFF, g & 0xFF, b & 0xFF])
 
     return build_packet(Command.DPI_TABLE_WRITE, bytes(payload))
+
+
+# ---- lighting encoders / decoders ------------------------------------------------------------
+
+def _rgb_bytes(color: Tuple[int, int, int]) -> bytes:
+    return bytes(max(0, min(255, int(c))) for c in color[:3])
+
+
+def percent_to_brightness(percent: int) -> int:
+    return round(max(0, min(100, int(percent))) * 255 / 100)
+
+
+def brightness_to_percent(value: int) -> int:
+    return round(max(0, min(255, int(value))) * 100 / 255)
+
+
+def encode_brightness(percent: int, slot: int = LIVE_SLOT) -> bytes:
+    payload = int(slot).to_bytes(2, "little") + bytes([percent_to_brightness(percent)])
+    return build_packet(Command.BRIGHTNESS_WRITE, payload)
+
+
+def parse_brightness(report: bytes) -> int:
+    """Reply 41 02 <0..255> -> percent."""
+    return brightness_to_percent(report[2])
+
+
+def encode_light_mode(mode: int, slot: int = LIVE_SLOT, speed: int = 50) -> bytes:
+    """42 02: switch a slot to `mode` (0 off, 6 frame light) with `speed` 1..100."""
+    payload = int(slot).to_bytes(2, "little") + bytes([mode & 0xFF])
+    if mode != LIGHT_MODE_OFF:
+        payload += max(1, min(100, int(speed))).to_bytes(2, "little")
+    return build_packet(Command.LIGHT_MODE_WRITE, payload)
+
+
+def is_light_mode_reply(report: bytes) -> bool:
+    return len(report) >= 3 and report[0] in LIGHT_REPLY_IDS and report[1] == Command.LIGHT_MODE_READ[1]
+
+
+def parse_light_mode(report: bytes) -> Tuple[int, int]:
+    """Reply <41|43> 03 <mode> <speed u16> ... -> (mode, speed)."""
+    return report[2], int.from_bytes(report[3:5], "little")
+
+
+def encode_frames_header(frame_count: int, slot: int = LIVE_SLOT) -> bytes:
+    """44 03 <frames u8> <packets u16> <slot u16> 00 — one packet per frame (one LED)."""
+    if not 1 <= frame_count <= MAX_FRAMES:
+        raise ValueError(f"Frame count must be 1..{MAX_FRAMES}, got {frame_count}")
+    payload = bytes([frame_count]) + frame_count.to_bytes(2, "little") + int(slot).to_bytes(2, "little") + b"\x00"
+    return build_packet(Command.FRAMES_HEADER, payload)
+
+
+def encode_frame(index: int, color: Tuple[int, int, int]) -> bytes:
+    return build_packet(Command.FRAME_DATA, int(index).to_bytes(2, "little") + _rgb_bytes(color))
+
+
+def is_frame_reply(report: bytes, index: int) -> bool:
+    """The mouse confirms each frame with 45 04 <index u16>."""
+    return (len(report) >= 4 and report[0] == Command.FRAME_DATA[0] + 1 and report[1] == Command.FRAME_DATA[1]
+            and int.from_bytes(report[2:4], "little") == index)
+
+
+def encode_live_setup() -> bytes:
+    return build_packet(Command.LIVE_COLOR_SETUP, b"\x01\x00")   # one page of LED data
+
+
+def encode_live_color(color: Tuple[int, int, int]) -> bytes:
+    return build_packet(Command.LIVE_COLOR, b"\x00\x00" + _rgb_bytes(color))

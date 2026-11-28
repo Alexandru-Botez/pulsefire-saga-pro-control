@@ -33,6 +33,9 @@ def main():
             active = " <-- ACTIVE" if i == table.active_stage else ""
             print(f"       Stage {i + 1}: [{state}] {s.dpi:5d} DPI  {s.hex_color}{active}")
 
+        light = dev.read_lighting(0)
+        print(f"[PASS] Lighting: mode {light.mode}, speed {light.speed}, brightness {light.brightness}%")
+
         # 3. Verify round-trip write with IDENTICAL settings (non-destructive!)
         confirmed = dev.write_dpi_table(table, save_to_onboard=False)
         assert confirmed.polling_rate == table.polling_rate

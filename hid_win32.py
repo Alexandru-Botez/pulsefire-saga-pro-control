@@ -9,13 +9,15 @@ from ctypes import wintypes
 import threading
 import time
 from dataclasses import dataclass
-from typing import Optional, Tuple
+from typing import Callable, Optional, Sequence, Tuple
 
 from protocol import (
     ACK_STATUS_OFFSET,
     BatteryInfo,
     Command,
     DpiTable,
+    LIGHT_MODE_FRAMES,
+    LIGHT_MODE_OFF,
     LIVE_SLOT,
     REPORT_SIZE,
     SAGA_PRO_PIDS,
@@ -23,12 +25,22 @@ from protocol import (
     VENDOR_ID,
     WIRED_PIDS,
     build_packet,
+    encode_brightness,
     encode_dpi_table,
+    encode_frame,
+    encode_frames_header,
+    encode_light_mode,
+    encode_live_color,
+    encode_live_setup,
     is_ack_for,
+    is_frame_reply,
+    is_light_mode_reply,
     is_reply_for,
     parse_battery,
+    parse_brightness,
     parse_connection,
     parse_dpi_table,
+    parse_light_mode,
 )
 
 hid = ctypes.WinDLL("hid", use_last_error=True)
@@ -158,6 +170,17 @@ class DeviceNotFoundError(HidError):
 
 class NoReplyError(HidError):
     pass
+
+
+@dataclass(frozen=True)
+class LightingState:
+    mode: int          # LIGHT_MODE_* (0 = off)
+    speed: int
+    brightness: int    # percent
+
+    @property
+    def is_on(self) -> bool:
+        return self.mode != LIGHT_MODE_OFF and self.brightness > 0
 
 
 @dataclass(frozen=True)
@@ -445,3 +468,91 @@ class SagaProDevice:
                 self._execute(Command.DPI_TABLE_WRITE, encode_dpi_table(table, SAVED_SLOT))
             time.sleep(0.04)
             return self.read_dpi_table(LIVE_SLOT)
+
+    # ---- lighting -------------------------------------------------------------------
+
+    def _request(self, packet: bytes, match: Callable[[bytes], bool], label: str, timeout_s: float = 0.6,
+                 attempts: int = 3) -> bytes:
+        """Send `packet` and return the first input report accepted by `match` (retried)."""
+        with self._lock:
+            for _ in range(attempts):
+                self.ensure_connected()
+                hid.HidD_FlushQueue(self._handle)
+                self._write(packet)
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    left_ms = int((deadline - time.monotonic()) * 1000)
+                    if left_ms <= 0:
+                        break
+                    rep = self._read(min(left_ms, 250))
+                    if rep is not None and match(rep):
+                        return rep
+                time.sleep(0.03)
+            raise NoReplyError(f"No reply for command {label}")
+
+    def read_lighting(self, slot: int = LIVE_SLOT) -> LightingState:
+        """Current lighting mode, speed and brightness of a slot (0 live, 1 saved)."""
+        with self._lock:
+            arg = bytes([slot, 0])
+            mode_rep = self._request(build_packet(Command.LIGHT_MODE_READ, arg), is_light_mode_reply, "42 03")
+            cmd = Command.BRIGHTNESS_READ
+            bri_rep = self._request(build_packet(cmd, arg), lambda r: is_reply_for(r, cmd), "40 02")
+            mode, speed = parse_light_mode(mode_rep)
+            return LightingState(mode=mode, speed=speed, brightness=parse_brightness(bri_rep))
+
+    def write_brightness(self, percent: int, slot: int = LIVE_SLOT) -> None:
+        with self._lock:
+            self._execute(Command.BRIGHTNESS_WRITE, encode_brightness(percent, slot))
+
+    def lights_off(self, slot: int = LIVE_SLOT) -> None:
+        with self._lock:
+            self._execute(Command.LIGHT_MODE_WRITE, encode_light_mode(LIGHT_MODE_OFF, slot))
+
+    def _send_frame(self, index: int, color: Tuple[int, int, int]) -> None:
+        """Write one frame. The ACK confirms it; the mouse's own 45 04 reply (which now and then
+        never comes, even wired) is awaited briefly for pacing: over 2.4 GHz the dongle ACKs at
+        once, and sending the next frame before the mouse has taken this one drops frames."""
+        packet = encode_frame(index, color)
+        cmd = Command.FRAME_DATA
+        for _ in range(3):
+            hid.HidD_FlushQueue(self._handle)
+            self._write(packet)
+            acked = False
+            deadline = time.monotonic() + 0.5
+            while True:
+                left_ms = int((deadline - time.monotonic()) * 1000)
+                if left_ms <= 0:
+                    break
+                rep = self._read(min(left_ms, 100))
+                if rep is None:
+                    continue
+                if is_frame_reply(rep, index):
+                    return
+                if is_ack_for(rep, cmd):
+                    if rep[ACK_STATUS_OFFSET] != 0:
+                        raise HidError(f"Mouse rejected frame {index} (status 0x{rep[ACK_STATUS_OFFSET]:02X})")
+                    acked = True
+                    deadline = min(deadline, time.monotonic() + 0.12)
+            if acked:
+                return
+        raise NoReplyError(f"Mouse did not confirm frame {index}")
+
+    def upload_frames(self, frames: Sequence[Tuple[int, int, int]], speed: int, slot: int = LIVE_SLOT,
+                      progress: Optional[Callable[[float], None]] = None) -> None:
+        """Upload one loop of colors and make the slot play it (frame light mode)."""
+        with self._lock:
+            self._execute(Command.FRAMES_HEADER, encode_frames_header(len(frames), slot))
+            for i, color in enumerate(frames):
+                self._send_frame(i, color)
+                if progress is not None:
+                    progress((i + 1) / len(frames))
+            self._execute(Command.LIGHT_MODE_WRITE, encode_light_mode(LIGHT_MODE_FRAMES, slot, speed))
+
+    def send_live_color(self, color: Tuple[int, int, int]) -> None:
+        """Preview color shown over the stored effect for ~1.5 s; resend to keep it.
+        Fire and forget: no ACK wait, so it can run ~15 times a second."""
+        with self._lock:
+            if self._handle is None:
+                self.ensure_connected()
+            self._write(encode_live_setup())
+            self._write(encode_live_color(color))
