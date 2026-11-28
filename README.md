@@ -32,3 +32,4 @@ Want a desktop shortcut? Create a shortcut to `PulsefireSagaPro.pyw` and pick `a
 | `tray_icon.py` | Native notification-area icon and menu |
 | `hid_win32.py`, `protocol.py` | HID driver and Saga Pro protocol |
 | `tools/make_icons.py` | Regenerates `assets/app.ico` / `assets/app.png` |
+| `assets/header_mouse_<h>.png` | Mouse picture in the window header, one transparent PNG per display scale (100–300 %) |

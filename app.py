@@ -74,6 +74,8 @@ LEFT_INNER_WIDTH = LEFT_WIDTH - 2 * CARD_PAD_X
 INNER_WIDTH = RIGHT_WIDTH - 2 * CARD_PAD_X   # DPI stage rows
 RING_SIZE = 96
 SECTION_GAP = 12
+HEADER_IMAGE_HEIGHT = 52   # product picture next to the title
+ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
 DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
@@ -412,18 +414,36 @@ class SagaProApp:
         ui, px = self.ui, self.ui.px
         hdr = tk.Frame(parent, bg=theme.BG)
         hdr.pack(fill="x", pady=(0, px(SECTION_GAP)))
-        logo_px = px(36)
-        self._logo = ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
+        self._logo = self._header_image()
         tk.Label(hdr, image=self._logo, bg=theme.BG, bd=0).pack(side="left")
-        titles = tk.Frame(hdr, bg=theme.BG)
-        titles.pack(side="left", padx=(px(12), 0))
-        make_label(titles, ui, "PULSEFIRE SAGA PRO", "title", theme.TEXT, theme.BG).pack(anchor="w")
-        make_label(titles, ui, "HyperX wireless gaming mouse", "subtitle", theme.MUTED, theme.BG).pack(anchor="w")
+        make_label(hdr, ui, "PULSEFIRE SAGA PRO", "title", theme.TEXT, theme.BG).pack(side="left", padx=(px(14), 0))
         self.refresh_btn = Button(hdr, ui, ui.icon("refresh"), self.refresh_async, variant="icon",
                                   width=32, height=32, radius=8, bg=theme.BG)
         self.refresh_btn.pack(side="right")
         self.conn_chip = StatusChip(hdr, ui, "Connecting...", theme.MUTED)
         self.conn_chip.pack(side="right", padx=(0, px(8)))
+
+    def _header_image(self) -> tk.PhotoImage:
+        """Product picture for the header, pre-scaled per display scale (assets/header_mouse_<h>.png)."""
+        want = self.ui.px(HEADER_IMAGE_HEIGHT)
+        sizes = []
+        try:
+            for name in os.listdir(ASSETS_DIR):
+                if name.startswith("header_mouse_") and name.endswith(".png"):
+                    try:
+                        sizes.append(int(name[len("header_mouse_"):-len(".png")]))
+                    except ValueError:
+                        pass
+        except OSError:
+            pass
+        if sizes:
+            best = min(sizes, key=lambda h: (abs(h - want), -h))
+            try:
+                return tk.PhotoImage(master=self.root, file=os.path.join(ASSETS_DIR, f"header_mouse_{best}.png"))
+            except tk.TclError:
+                pass
+        logo_px = self.ui.px(36)   # assets missing: fall back to the app icon
+        return self.ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
 
     def _build_battery_card(self, parent: tk.Widget) -> Card:
         """Battery ring with charge state, plus active DPI and polling rate tiles."""

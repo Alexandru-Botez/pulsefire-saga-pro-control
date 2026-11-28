@@ -55,7 +55,6 @@ class Ui:
         f, d = self.family, self.family_display
         self.fonts = {
             "title": (f, 11, "bold"),
-            "subtitle": (f, 9),
             "label": (f, 8, "bold"),
             "body": (f, 10),
             "body_bold": (f, 10, "bold"),
