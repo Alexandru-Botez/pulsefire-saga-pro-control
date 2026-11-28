@@ -15,6 +15,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - A **Pulsefire Saga Pro Control** shortcut with the app icon, next to `PulsefireSagaPro.pyw` and in the Start menu, created on launch (Windows always shows a `.pyw` file with the Python icon).
 
 ### Changed
+- **New tray icon**: a mouse seen from above that fills up with its charge, the charged part solid and the rest faint (red when low, blue while charging, grey when asleep). It replaces the percentage digits; the exact percentage is in the tooltip and at the top of the tray menu.
 - Lighting colors: the rainbow **+** button is gone; the color box (color, hex code and pencil) opens the color picker.
 - The code moved into a `saga_pro` folder (`device/` for the mouse, `ui/` for the look); the main folder keeps only the launcher, the docs and the assets. *Start with Windows* is updated to the new location on the next launch.
 - Shorter feature list in the README.

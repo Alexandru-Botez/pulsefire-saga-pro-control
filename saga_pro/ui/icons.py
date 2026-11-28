@@ -7,7 +7,7 @@ Windows tray code turns into HICONs and the settings window turns into Tk images
 
 from __future__ import annotations
 
-from typing import List, Optional, Sequence, Tuple
+from typing import Optional, Sequence
 
 from . import theme
 from .gfx import (
@@ -15,7 +15,6 @@ from .gfx import (
     encode_ico,
     sd_circle,
     sd_inner_stroke,
-    sd_polyline,
     sd_round_rect,
     sd_segment,
     sd_subtract,
@@ -78,129 +77,56 @@ def app_icon_ico(sizes: Sequence[int] = APP_ICON_SIZES) -> bytes:
     return encode_ico([app_icon(s) for s in sizes])
 
 
-# --------------------------------------------------------------------------- pixel-snapped digit font
-
-def _glyph(ch: str, x: float, y: float, w: float, h: float, s: float) -> List[List[Tuple[float, float]]]:
-    """Centerline polylines of a geometric 'digital' glyph inside the box (x, y, w, h)."""
-    a = s / 2.0
-    L, R = x + a, x + w - a
-    T, B = y + a, y + h - a
-    M = y + h / 2.0
-    if ch == "0":
-        return [[(L, T), (R, T), (R, B), (L, B), (L, T)]]
-    if ch == "1":
-        return [[(R, T), (R, B)], [(x + a, T + a), (R, T + a)]]
-    if ch == "2":
-        return [[(L, T), (R, T), (R, M), (L, M), (L, B), (R, B)]]
-    if ch == "3":
-        return [[(L, T), (R, T), (R, B), (L, B)], [(L + a, M), (R, M)]]
-    if ch == "4":
-        return [[(L, T), (L, M), (R, M)], [(R, T), (R, B)]]
-    if ch == "5":
-        return [[(R, T), (L, T), (L, M), (R, M), (R, B), (L, B)]]
-    if ch == "6":
-        return [[(R, T), (L, T), (L, B), (R, B), (R, M), (L, M)]]
-    if ch == "7":
-        return [[(L, T), (R, T), (R, B)]]
-    if ch == "8":
-        return [[(L, T), (R, T), (R, B), (L, B), (L, T)], [(L, M), (R, M)]]
-    if ch == "9":
-        return [[(R, M), (L, M), (L, T), (R, T), (R, B), (L, B)]]
-    if ch in ("z", "Z"):
-        return [[(L, T), (R, T), (L, B), (R, B)]]
-    if ch == "-":
-        return [[(L, M), (R, M)]]
-    return []
-
-
-def _draw_text(img: Image, text: str, x: float, y: float, h: int, w: int, w1: int, s: int, gap: int,
-               color) -> None:
-    for ch in text:
-        gw = w1 if ch == "1" else w
-        lines = _glyph(ch, x, y, gw, h, s)
-        if lines:
-            sdf = sd_polyline(lines[0], s / 2.0) if len(lines) == 1 else _union_lines(lines, s / 2.0)
-            img.fill(sdf, color, bbox=(x, y, x + gw, y + h))
-        x += gw + gap
-
-
-def _union_lines(lines, r):
-    fs = [sd_polyline(pts, r) for pts in lines]
-    return lambda px, py: min(f(px, py) for f in fs)
-
-
 # --------------------------------------------------------------------------- tray badge
 
-def _tray_digit_metrics(n: int, text: str) -> Tuple[int, int, int, int, int, int]:
-    """
-    (glyph height, digit width, '1' width, stroke, gap, top) for the tray badge.
+EMPTY_OPACITY = 0.28        # the part of the mouse that is not charged
 
-    The digits use the full icon height minus a pixel or two (14 px at 16 px) and the
-    full width, and stay on whole pixels so they render crisp at every display scale.
-    """
-    s = max(2, int(round(n / 8.0)))
-    h = n - 2 * max(1, int(round(n / 16.0)))
-    if (h - s) % 2:          # the middle bar must land on whole pixels
-        h -= 1
-    w = int(round(h * 0.52))
-    gap = max(1, int(round(s * 0.75)))
-    w1 = s + max(1, int(round(s * 0.5)))   # '1' = stem + small flag
 
-    def total() -> int:
-        return sum(w1 if c == "1" else w for c in text) + gap * (len(text) - 1)
-
-    while total() > n:
-        if w - 2 * s > 2:
-            w -= 1                # narrower digits first, keeping 2 px+ counters
-        elif gap > 1:
-            gap -= 1
-        elif w1 > s:
-            w1 = s                # '1' becomes a plain stem ("100")
-        elif w - 2 * s > 1:
-            w -= 1                # last resort: 1 px counters
-        else:
-            break
-    return h, w, w1, s, gap, (n - h) // 2
+def _tray_mouse(n: int):
+    """Top-down mouse filling the badge height: (body SDF, top, bottom). The width is an odd
+    number of pixels so the 1 px button split falls exactly on a pixel column."""
+    k = n / 16.0
+    w = int(round(11 * k))
+    if w % 2 == 0:
+        w -= 1
+    x0 = (n - w) // 2
+    x1 = x0 + w
+    s = max(1, int(round(k)))
+    cx = (x0 + x1) / 2.0
+    body = sd_round_rect(x0, 0, x1, n, w / 2.0)
+    split = sd_round_rect(cx - s / 2.0, -1, cx + s / 2.0, n * 0.36, 0)
+    return sd_subtract(body, split), 0, n
 
 
 def tray_badge(size: int, level: Optional[int], charging: bool = False, asleep: bool = False,
                light: bool = False) -> Image:
     """
-    Battery percentage drawn as large glyphs on a transparent background, like the
-    Windows system tray icons: white on a dark taskbar, near-black on a light one
-    (`light`), red when low and blue while charging. Asleep shows a grey "zZ",
-    disconnected a grey dash.
+    A mouse seen from above that fills up from the bottom with its charge: the charged
+    part solid, the rest faint. White on a dark taskbar, near-black on a light one
+    (`light`), red when low and blue while charging. Asleep: the whole mouse grey;
+    disconnected: a faint grey mouse. The exact percentage is in the tooltip.
     """
     n = int(size)
     img = Image(n, n)
     pal = theme.TRAY_LIGHT if light else theme.TRAY_DARK
+    shape, top, bottom = _tray_mouse(n)
     pct = None if level is None else max(0, min(100, int(level)))
 
-    if pct is not None:
+    if pct is not None and not asleep:
         if charging:
             ink = pal["charging"]
         elif pct < theme.LOW_BATTERY_PCT:
             ink = pal["low"]
         else:
             ink = pal["ink"]
-        text = str(pct)
-        h, w, w1, s, gap, top = _tray_digit_metrics(n, text)
-        total = sum(w1 if c == "1" else w for c in text) + gap * (len(text) - 1)
-        _draw_text(img, text, (n - total) // 2, top, h, w, w1, s, gap, ink)
+        img.fill(shape, ink, opacity=EMPTY_OPACITY)
+        cut = bottom - (bottom - top) * pct / 100.0
+        if pct > 0:
+            img.fill(lambda px, py: max(shape(px, py), cut - py), ink)
     elif asleep:
-        h, w, w1, s, gap, top = _tray_digit_metrics(n, "zz")
-        small_h = int(round(h * 0.66))
-        small_h -= (small_h - s) % 2
-        small_w = max(2 * s + 1, int(round(w * 0.8)))
-        tx = (n - (small_w + gap + w)) // 2
-        _draw_text(img, "z", tx, top + h - small_h, small_h, small_w, small_w, s, gap, pal["muted"])
-        _draw_text(img, "Z", tx + small_w + gap, top, h, w, w, s, gap, pal["muted"])
+        img.fill(shape, pal["muted"])
     else:
-        s = max(2, int(round(n / 8.0)))
-        dash_w = n // 2
-        x0 = (n - dash_w) // 2
-        y0 = n // 2 - s // 2
-        img.fill(sd_round_rect(x0, y0, x0 + dash_w, y0 + s, s / 2.0), pal["muted"])
+        img.fill(shape, pal["muted"], opacity=0.45)
     return img
 
 
