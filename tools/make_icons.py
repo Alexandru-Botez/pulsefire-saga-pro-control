@@ -5,7 +5,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-import icons  # noqa: E402
+from saga_pro.ui import icons  # noqa: E402
 
 
 def main() -> None:

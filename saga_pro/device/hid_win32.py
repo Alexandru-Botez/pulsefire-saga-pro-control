@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence, Tuple
 
-from protocol import (
+from .protocol import (
     ACK_STATUS_OFFSET,
     BatteryInfo,
     Command,

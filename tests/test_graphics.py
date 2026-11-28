@@ -7,9 +7,7 @@ import unittest
 import zlib
 from collections import Counter
 
-import gfx
-import icons
-import theme
+from saga_pro.ui import gfx, icons, theme
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"

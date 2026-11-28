@@ -9,8 +9,8 @@ from __future__ import annotations
 
 from typing import List, Optional, Sequence, Tuple
 
-import theme
-from gfx import (
+from . import theme
+from .gfx import (
     Image,
     encode_ico,
     sd_circle,

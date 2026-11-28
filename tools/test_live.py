@@ -3,9 +3,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from hid_win32 import SagaProDevice
-from protocol import encode_dpi_table, parse_dpi_table
-from tray_icon import create_battery_hicon, user32
+from saga_pro.device.hid_win32 import SagaProDevice
+from saga_pro.device.protocol import encode_dpi_table, parse_dpi_table
+from saga_pro.ui.tray_icon import create_battery_hicon, user32
 
 
 def main():

@@ -11,8 +11,8 @@ import unittest
 from ctypes import wintypes
 from unittest import mock
 
-import hid_win32 as H
-from protocol import REPORT_SIZE
+from saga_pro.device import hid_win32 as H
+from saga_pro.device.protocol import REPORT_SIZE
 
 k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 k32.CreateNamedPipeW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD,

@@ -2,8 +2,8 @@
 
 import unittest
 
-import protocol as P
-from protocol import Command, DpiStage, DpiTable
+from saga_pro.device import protocol as P
+from saga_pro.device.protocol import Command, DpiStage, DpiTable
 
 
 def report(hex_bytes: str) -> bytes:

@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-import lighting as L
-from lighting import EFFECTS, Preset
-from protocol import MAX_FRAMES
+from saga_pro import lighting as L
+from saga_pro.lighting import EFFECTS, Preset
+from saga_pro.device.protocol import MAX_FRAMES
 
 
 def all_effects():

@@ -24,15 +24,15 @@ import tkinter as tk
 from typing import Callable, List, Optional, Tuple
 import winreg
 
-import icons
-import theme
-from color_picker import open_color_popover
-from hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
-from lighting import (LightingConfig, Preset, color_at, config_dir, frames_for, load_config, loop_seconds,
+from .ui import icons, theme
+from .ui.color_picker import open_color_popover
+from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
+from .lighting import (LightingConfig, Preset, color_at, config_dir, frames_for, load_config, loop_seconds,
                       save_config)
-from lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
-from mouse_memory import MouseMemory, fingerprint
-from protocol import (
+from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
+from .mouse_memory import MouseMemory, fingerprint
+from .shortcut import ensure_shortcuts, pythonw_exe
+from .device.protocol import (
     BatteryInfo,
     ChargeStatus,
     DPI_MAX,
@@ -50,10 +50,10 @@ from protocol import (
     VENDOR_ID,
     clamp_dpi,
 )
-from gfx import hex_to_rgb, rgb_to_hex
-from tray_icon import TrayMenuSpec, WindowsTrayIcon
-from version import __version__
-from widgets import (
+from .ui.gfx import hex_to_rgb, rgb_to_hex
+from .ui.tray_icon import TrayMenuSpec, WindowsTrayIcon
+from .version import __version__
+from .ui.widgets import (
     BatteryRing,
     Button,
     Card,
@@ -104,7 +104,10 @@ RING_SIZE = 96
 SECTION_GAP = 12
 HEADER_IMAGE_HEIGHT = 52   # product picture next to the title
 ACTIONS_LIVE_WIDTH = 200   # "Apply live" button; "Save to mouse" takes the rest of the column
-ASSETS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the folder with the launcher
+ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
+LAUNCHER = os.path.join(ROOT_DIR, "PulsefireSagaPro.pyw")
+APP_ICON_FILE = os.path.join(ASSETS_DIR, "app.ico")
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
 DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
@@ -160,25 +163,28 @@ def lighting_key(state) -> Optional[str]:
     return f"{state.get('bri')}:{state.get('fx')}"
 
 
-def is_startup_enabled() -> bool:
+def startup_command() -> str:
+    return f'"{pythonw_exe()}" "{LAUNCHER}" --minimized'
+
+
+def registered_startup_command() -> Optional[str]:
+    """The command Windows runs at sign-in for this app, or None when it is off."""
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_KEY, 0, winreg.KEY_READ) as key:
-            winreg.QueryValueEx(key, RUN_REG_VALUE)
-            return True
+            return str(winreg.QueryValueEx(key, RUN_REG_VALUE)[0])
     except OSError:
-        return False
+        return None
+
+
+def is_startup_enabled() -> bool:
+    return registered_startup_command() is not None
 
 
 def set_startup_enabled(enable: bool) -> bool:
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_REG_KEY, 0, winreg.KEY_SET_VALUE) as key:
             if enable:
-                py_dir = os.path.dirname(sys.executable)
-                pythonw = os.path.join(py_dir, "pythonw.exe")
-                exe = pythonw if os.path.exists(pythonw) else sys.executable
-                script = os.path.abspath(__file__)
-                cmd = f'"{exe}" "{script}" --minimized'
-                winreg.SetValueEx(key, RUN_REG_VALUE, 0, winreg.REG_SZ, cmd)
+                winreg.SetValueEx(key, RUN_REG_VALUE, 0, winreg.REG_SZ, startup_command())
             else:
                 try:
                     winreg.DeleteValue(key, RUN_REG_VALUE)
@@ -1530,6 +1536,13 @@ def main() -> None:
     mutex = kernel32.CreateMutexW(None, False, "Local\\PulsefireSagaProControlMutex")
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
         return
+
+    # Older versions started app.py from the main folder: point Start with Windows at the launcher.
+    registered = registered_startup_command()
+    if registered is not None and registered != startup_command():
+        set_startup_enabled(True)
+    threading.Thread(target=ensure_shortcuts, args=(LAUNCHER, APP_ICON_FILE, APP_USER_MODEL_ID),
+                     name="shortcuts", daemon=True).start()
 
     try:
         app = SagaProApp(start_minimized=args.minimized)

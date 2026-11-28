@@ -13,10 +13,10 @@ import colorsys
 import tkinter as tk
 from typing import Callable, List, Optional, Sequence, Tuple
 
-import theme
-from gfx import Image, coverage, hex_to_rgb, rgb_to_hex, sd_circle, sd_round_rect, sd_subtract
-from lighting import QUICK_COLORS
-from widgets import WHITE, Button, Ui, cancel_after, make_label
+from . import theme
+from .gfx import Image, coverage, hex_to_rgb, rgb_to_hex, sd_circle, sd_round_rect, sd_subtract
+from ..lighting import QUICK_COLORS
+from .widgets import WHITE, Button, Ui, cancel_after, make_label
 
 MAX_RECENT = 8
 Box = Tuple[int, int, int, int]          # screen coordinates x0, y0, x1, y1

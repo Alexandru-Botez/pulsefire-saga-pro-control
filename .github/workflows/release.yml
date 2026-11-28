@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v1.2.0 (matching version.py and a CHANGELOG.md section) to publish a release.
+# Push a tag like v1.2.0 (matching saga_pro/version.py and a CHANGELOG.md section) to publish a release.
 on:
   push:
     tags: ["v*"]
@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Tag, version.py and CHANGELOG.md agree
+      - name: Tag, saga_pro/version.py and CHANGELOG.md agree
         run: python tools/release_notes.py "$GITHUB_REF_NAME" -o release-notes.md
 
       - name: Unit tests

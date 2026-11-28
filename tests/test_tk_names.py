@@ -31,8 +31,11 @@ def tk_names(cls: type) -> set:
 
 
 def project_modules():
-    for path in sorted(glob.glob(os.path.join(ROOT, "*.py"))):
-        yield os.path.splitext(os.path.basename(path))[0], path
+    """(dotted module name, file) for every module of the app's package."""
+    for path in sorted(glob.glob(os.path.join(ROOT, "saga_pro", "**", "*.py"), recursive=True)):
+        rel = os.path.relpath(path, ROOT)[:-3].replace(os.sep, ".")
+        if not rel.endswith("__init__"):
+            yield rel, path
 
 
 class TkNameTests(unittest.TestCase):

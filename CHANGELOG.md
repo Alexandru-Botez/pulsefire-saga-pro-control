@@ -6,8 +6,13 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+### Added
+- A **Pulsefire Saga Pro Control** shortcut with the app icon, next to `PulsefireSagaPro.pyw` and in the Start menu, created on launch (Windows always shows a `.pyw` file with the Python icon).
+
 ### Changed
 - Lighting colors: the rainbow **+** button is gone; the color box (color, hex code and pencil) opens the color picker.
+- The code moved into a `saga_pro` folder (`device/` for the mouse, `ui/` for the look); the main folder keeps only the launcher, the docs and the assets. *Start with Windows* is updated to the new location on the next launch.
+- Shorter feature list in the README.
 
 ## [1.1.0] - 2026-11-28
 

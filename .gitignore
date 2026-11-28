@@ -3,3 +3,5 @@ __pycache__/
 *.log
 .vscode/
 .idea/
+# made by the app on each launch (absolute paths)
+*.lnk

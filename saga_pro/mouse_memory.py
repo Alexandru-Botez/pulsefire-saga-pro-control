@@ -15,7 +15,7 @@ import json
 import os
 from typing import Any, Dict, Optional
 
-from lighting import config_dir
+from .lighting import config_dir
 
 FILE_NAME = "mouse_memory.json"
 

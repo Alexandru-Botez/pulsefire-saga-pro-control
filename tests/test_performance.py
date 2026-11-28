@@ -19,10 +19,9 @@ import unittest
 from ctypes import wintypes
 from unittest import mock
 
-import app as A
-import color_picker
-import icons
-from lighting import EFFECTS, Preset, frames_for
+from saga_pro import app as A
+from saga_pro.ui import color_picker, icons
+from saga_pro.lighting import EFFECTS, Preset, frames_for
 from tests.test_ui import HAVE_TK, FakeMouse, TkErrors, pump
 
 # Requests that reach the mouse or the dongle (ensure_connected only lists Windows' devices).
@@ -140,6 +139,10 @@ class AppResourceTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.mouse = mouse
+        # Free the windows of earlier tests here, on the main thread. Otherwise the garbage
+        # collector may run inside the refresh thread, and each of their images then waits
+        # 1 s for a main loop that will never run again (the refresh misses its deadline).
+        gc.collect()
         t0 = time.perf_counter()
         app = A.SagaProApp(start_minimized=True)
         self.addCleanup(app.quit_app)
@@ -220,17 +223,21 @@ class AppResourceTests(unittest.TestCase):
         app.show_window(refresh=False)
         app.page_var.set(A.PAGE_LIGHTING)
         app._on_page_change(A.PAGE_LIGHTING)
+        # measure only once the window is really shown and the preview is running
+        self.assertTrue(pump(app.root, 3, until=lambda: app._window_visible() and app._stream_src is not None),
+                        f"the preview did not start (window {app.root.state()})")
         pump(app.root, 0.3)
         mark = len(self.mouse.calls)
         cpu0, t0 = time.process_time(), time.perf_counter()
         idle(app.root, 1.0)
         elapsed = time.perf_counter() - t0
+        state = app.root.state()
         cpu = (time.process_time() - cpu0) / elapsed * 100
         rate = self.mouse.calls_since(mark).count("send_live_color") / elapsed
         record("Live preview: colors sent per second", rate, A.LIVE_PREVIEW_FPS + 3, "/s")
         record("CPU with the Lighting page open (animation + live preview)", cpu, 50, "% of a core")
         self.assertLessEqual(rate, A.LIVE_PREVIEW_FPS + 3)
-        self.assertGreater(rate, A.LIVE_PREVIEW_FPS / 3)
+        self.assertGreater(rate, A.LIVE_PREVIEW_FPS / 3, f"window {state} while measuring")
         self.assertLess(cpu, 50)
         # minimized: the animation and the preview pause...
         app.root.iconify()

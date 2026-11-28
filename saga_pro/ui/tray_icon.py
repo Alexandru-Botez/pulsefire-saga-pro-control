@@ -12,7 +12,7 @@ import threading
 from typing import Callable, List, Optional, Tuple
 import winreg
 
-import icons
+from . import icons
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)

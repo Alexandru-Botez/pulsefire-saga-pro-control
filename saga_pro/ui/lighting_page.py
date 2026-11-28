@@ -14,9 +14,9 @@ import uuid
 from tkinter import messagebox
 from typing import Callable, List, Optional, Sequence, Tuple
 
-import theme
-from gfx import Image, hex_to_rgb, rgb_to_hex, sd_circle, sd_subtract
-from lighting import (
+from . import theme
+from .gfx import Image, hex_to_rgb, rgb_to_hex, sd_circle, sd_subtract
+from ..lighting import (
     EFFECTS,
     MAX_STOPS,
     MIN_STOPS,
@@ -29,9 +29,9 @@ from lighting import (
     gradient_at,
     loop_seconds,
 )
-import icons
-from color_picker import open_color_popover
-from widgets import Button, Card, Slider, Toggle, Tooltip, Ui, WHITE, make_label
+from . import icons
+from .color_picker import open_color_popover
+from .widgets import Button, Card, Slider, Toggle, Tooltip, Ui, WHITE, make_label
 
 RGB = Tuple[int, int, int]
 

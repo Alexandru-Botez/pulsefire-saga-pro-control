@@ -17,8 +17,8 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from gfx import hex_to_rgb, rgb_to_hex
-from protocol import MAX_FRAMES
+from .ui.gfx import hex_to_rgb, rgb_to_hex
+from .device.protocol import MAX_FRAMES
 
 RGB = Tuple[int, int, int]
 Stop = Tuple[float, str]          # (position 0..1, "#RRGGBB")

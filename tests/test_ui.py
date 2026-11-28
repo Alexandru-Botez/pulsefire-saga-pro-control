@@ -2,6 +2,7 @@
 settings in a temporary folder). Any exception inside a Tk callback fails the test."""
 
 import copy
+import gc
 import os
 import tempfile
 import threading
@@ -11,14 +12,13 @@ import traceback
 import unittest
 from unittest import mock
 
-import app as A
-import color_picker
-import theme
-from hid_win32 import DetectedDevice, DeviceNotFoundError, LightingState
-from lighting import QUICK_COLORS, LightingConfig
-from lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
-from protocol import DpiStage, DpiTable, BatteryInfo, ChargeStatus, LIGHT_MODE_FRAMES, LIVE_SLOT, SAVED_SLOT
-from widgets import Button, Tooltip, Ui
+from saga_pro import app as A
+from saga_pro.ui import color_picker, theme
+from saga_pro.device.hid_win32 import DetectedDevice, DeviceNotFoundError, LightingState
+from saga_pro.lighting import QUICK_COLORS, LightingConfig
+from saga_pro.ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
+from saga_pro.device.protocol import DpiStage, DpiTable, BatteryInfo, ChargeStatus, LIGHT_MODE_FRAMES, LIVE_SLOT, SAVED_SLOT
+from saga_pro.ui.widgets import Button, Tooltip, Ui
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -488,6 +488,10 @@ class AppTests(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.mouse = mouse
+        # Free the windows of earlier tests here, on the main thread. Otherwise the garbage
+        # collector may run inside the refresh thread, and each of their images then waits
+        # 1 s for a main loop that will never run again (the refresh misses its deadline).
+        gc.collect()
         app = A.SagaProApp(start_minimized=True)
         self.addCleanup(app.quit_app)
         self.tk_errors = TkErrors(app.root)

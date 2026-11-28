@@ -30,7 +30,7 @@ Section = Tuple[str, Optional[str], str]        # (version or "Unreleased", date
 def app_version() -> str:
     sys.path.insert(0, ROOT)
     try:
-        from version import __version__
+        from saga_pro.version import __version__
     finally:
         sys.path.remove(ROOT)
     return __version__

@@ -14,8 +14,8 @@ import tkinter.font as tkfont
 from collections import OrderedDict
 from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
 
-import theme
-from gfx import (
+from . import theme
+from .gfx import (
     Image,
     mix,
     png_base64,

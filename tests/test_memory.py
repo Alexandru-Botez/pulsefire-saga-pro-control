@@ -6,10 +6,10 @@ import os
 import tempfile
 import unittest
 
-import app as A
-from lighting import LightingConfig, Preset
-from mouse_memory import MouseMemory, fingerprint
-from protocol import DpiStage, DpiTable
+from saga_pro import app as A
+from saga_pro.lighting import LightingConfig, Preset
+from saga_pro.mouse_memory import MouseMemory, fingerprint
+from saga_pro.device.protocol import DpiStage, DpiTable
 
 
 class MouseMemoryTests(unittest.TestCase):

@@ -59,8 +59,8 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(R.problems(R.app_version(), sections), [])
 
     def test_app_shows_the_same_version(self):
-        import app
-        import version
+        from saga_pro import app
+        from saga_pro import version
         self.assertEqual(app.__version__, version.__version__)
 
     def test_tag_must_match_the_version(self):
