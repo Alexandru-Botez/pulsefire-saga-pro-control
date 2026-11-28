@@ -31,7 +31,9 @@ from protocol import (
     DpiStage,
     DpiTable,
     MAX_STAGES,
+    SAGA_PRO_PIDS,
     SUPPORTED_POLLING_RATES,
+    VENDOR_ID,
     clamp_dpi,
 )
 from gfx import hex_to_rgb, rgb_to_hex
@@ -57,6 +59,9 @@ APP_USER_MODEL_ID = "HyperX.PulsefireSagaProControl"
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_VALUE = "PulsefireSagaProControl"
 POLL_INTERVAL_MS = 30000  # 30s battery & connection refresh
+# After the cable or the dongle is plugged in or out, re-read the mouse after each of
+# these delays until one read succeeds: switching to 2.4 GHz takes the mouse a moment.
+LINK_RETRY_DELAYS_MS = (600, 1500, 3000, 6000)
 
 # Two-column dashboard (96-DPI pixels; scaled with the display):
 # left = battery, polling rate, startup · right = DPI stages and the apply buttons.
@@ -295,6 +300,13 @@ class SagaProApp:
         self.connected: bool = False
         self._exiting = False
         self._chrome_applied = False
+        # Refreshes run one at a time; a request during one runs right after it.
+        self._refresh_inflight = False
+        self._refresh_queued: Optional[bool] = None   # queued request's `silent`, None = none
+        # Re-read sequence after a USB plug/unplug (index into LINK_RETRY_DELAYS_MS)
+        self._link_step: Optional[int] = None
+        self._link_after_id: Optional[str] = None
+        self._link_waiting = False
 
         # Enable DPI awareness for sharp text & tray icons
         try:
@@ -330,6 +342,7 @@ class SagaProApp:
             on_toggle_startup=lambda: self.root.after(0, self.toggle_startup),
             on_exit=lambda: self.root.after(0, self.quit_app),
             get_menu_spec=self._build_tray_menu_spec,
+            on_hid_change=self._on_hid_change,
         )
         self.tray.start()
 
@@ -560,11 +573,17 @@ class SagaProApp:
             self._schedule_poll()
 
     def refresh_async(self, silent: bool = False) -> None:
+        if self._refresh_inflight:
+            # Merge with any request already waiting; a visible refresh wins over a silent one.
+            self._refresh_queued = silent if self._refresh_queued is None else (self._refresh_queued and silent)
+            return
+        self._refresh_inflight = True
         if not silent:
             self._set_status("Reading mouse state...", kind="busy")
         threading.Thread(target=self._refresh_worker, args=(silent,), daemon=True).start()
 
     def _refresh_worker(self, silent: bool) -> None:
+        ok = False  # True once battery and settings were read from an awake mouse
         try:
             dev_info = self.device.ensure_connected()
             awake = self.device.is_awake()
@@ -584,6 +603,7 @@ class SagaProApp:
                 self.conn_label = dev_info.connection_label
                 self.battery = bat
                 self.dpi_table = table
+            ok = True
             self.root.after(0, lambda: self._sync_ui_from_state(silent=silent))
         except DeviceNotFoundError:
             with self.state_lock:
@@ -594,6 +614,62 @@ class SagaProApp:
             self.root.after(0, lambda: self._sync_ui_from_state(silent=silent, err="Mouse not connected."))
         except (NoReplyError, HidError) as exc:
             self.root.after(0, lambda e=str(exc): self._sync_ui_from_state(silent=silent, err=e))
+        finally:
+            if not self._exiting:
+                self.root.after(0, lambda: self._refresh_done(ok))
+
+    def _refresh_done(self, ok: bool) -> None:
+        self._refresh_inflight = False
+        if self._refresh_queued is not None:
+            silent, self._refresh_queued = self._refresh_queued, None
+            self.refresh_async(silent=silent)   # its result settles any pending re-read
+            return
+        if self._link_waiting:
+            self._link_waiting = False
+            self._continue_link_refresh(ok)
+
+    # ---- automatic refresh when the cable or the dongle is plugged in or out -----------
+
+    def _on_hid_change(self, device_path: str, arrived: bool) -> None:
+        """Tray thread: a HID device appeared or disappeared. React only to the Saga Pro."""
+        path = device_path.upper()
+        if f"VID_{VENDOR_ID:04X}" not in path:
+            return
+        if not any(f"PID_{pid:04X}" in path for pid in SAGA_PRO_PIDS):
+            return
+        if not self._exiting:
+            self.root.after(0, self._start_link_refresh)
+
+    def _start_link_refresh(self) -> None:
+        """(Re)start the re-read sequence. A burst of events (one per HID interface) restarts it."""
+        if self._exiting:
+            return
+        if self._link_after_id is not None:
+            self.root.after_cancel(self._link_after_id)
+        self._link_step = 0
+        self._link_waiting = False
+        self._set_status("Connection changed · reading the mouse...", kind="busy")
+        self._link_after_id = self.root.after(LINK_RETRY_DELAYS_MS[0], self._link_refresh_tick)
+
+    def _link_refresh_tick(self) -> None:
+        self._link_after_id = None
+        if self._exiting or self._link_step is None:
+            return
+        self._link_waiting = True
+        self.refresh_async(silent=False)   # visible: reload the settings shown in the window
+
+    def _continue_link_refresh(self, ok: bool) -> None:
+        if self._link_step is None:
+            return
+        self._link_step += 1
+        if ok or self._link_step >= len(LINK_RETRY_DELAYS_MS):
+            self._link_step = None
+            return
+        self._link_after_id = self.root.after(LINK_RETRY_DELAYS_MS[self._link_step], self._link_refresh_tick)
+
+    def _link_retry_pending(self) -> bool:
+        """True while a failed read will still be retried (its error is only transient)."""
+        return self._link_step is not None and self._link_step < len(LINK_RETRY_DELAYS_MS) - 1
 
     def _sync_ui_from_state(self, silent: bool = False, err: Optional[str] = None) -> None:
         with self.state_lock:
@@ -643,7 +719,12 @@ class SagaProApp:
             self.set_active_stage(table.active_stage, enable=False)
 
         if err:
-            self._set_status(err, kind="error")
+            if self._link_retry_pending():
+                self._set_status("Connection changed · waiting for the mouse...", kind="busy")
+            else:
+                self._set_status(err, kind="error")
+        elif asleep and self._link_retry_pending():
+            self._set_status("Connection changed · waiting for the mouse...", kind="busy")
         elif not silent and table is not None:
             self._set_status(f"Synced · {table.active_dpi} DPI · {table.polling_rate} Hz", kind="ok")
 

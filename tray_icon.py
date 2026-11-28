@@ -28,6 +28,13 @@ WM_SETTINGCHANGE = 0x001A
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
+WM_DEVICECHANGE = 0x0219
+
+# Device arrival/removal notifications (dbt.h)
+DBT_DEVICEARRIVAL = 0x8000
+DBT_DEVICEREMOVECOMPLETE = 0x8004
+DBT_DEVTYP_DEVICEINTERFACE = 5
+DEVICE_NOTIFY_WINDOW_HANDLE = 0
 
 NIM_ADD = 0x00000000
 NIM_MODIFY = 0x00000001
@@ -74,6 +81,28 @@ class GUID(ctypes.Structure):
         ("Data2", wintypes.WORD),
         ("Data3", wintypes.WORD),
         ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+# HID device interface class: {4D1E55B2-F16F-11CF-88CB-001111000030}
+GUID_DEVINTERFACE_HID = GUID(0x4D1E55B2, 0xF16F, 0x11CF, (ctypes.c_ubyte * 8)(0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30))
+
+
+class DEV_BROADCAST_HDR(ctypes.Structure):
+    _fields_ = [
+        ("dbch_size", wintypes.DWORD),
+        ("dbch_devicetype", wintypes.DWORD),
+        ("dbch_reserved", wintypes.DWORD),
+    ]
+
+
+class DEV_BROADCAST_DEVICEINTERFACE_W(ctypes.Structure):
+    _fields_ = [
+        ("dbcc_size", wintypes.DWORD),
+        ("dbcc_devicetype", wintypes.DWORD),
+        ("dbcc_reserved", wintypes.DWORD),
+        ("dbcc_classguid", GUID),
+        ("dbcc_name", wintypes.WCHAR * 1),   # variable length, NUL terminated
     ]
 
 
@@ -203,6 +232,10 @@ user32.CreateIconIndirect.argtypes = [ctypes.POINTER(ICONINFO)]
 user32.CreateIconIndirect.restype = wintypes.HICON
 user32.DestroyIcon.argtypes = [wintypes.HICON]
 user32.DestroyIcon.restype = wintypes.BOOL
+user32.RegisterDeviceNotificationW.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD]
+user32.RegisterDeviceNotificationW.restype = wintypes.HANDLE
+user32.UnregisterDeviceNotification.argtypes = [wintypes.HANDLE]
+user32.UnregisterDeviceNotification.restype = wintypes.BOOL
 user32.GetDC.argtypes = [wintypes.HWND]
 user32.GetDC.restype = wintypes.HDC
 user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
@@ -369,7 +402,14 @@ class WindowsTrayIcon:
         on_toggle_startup: Callable[[], None],
         on_exit: Callable[[], None],
         get_menu_spec: Callable[[], TrayMenuSpec],
+        on_hid_change: Optional[Callable[[str, bool], None]] = None,
     ) -> None:
+        """
+        `on_hid_change(device_path, arrived)` is called on the tray thread whenever a HID
+        device interface is plugged in or removed (USB cable, wireless dongle...).
+        """
+        self._on_hid_change = on_hid_change
+        self._hdevnotify: Optional[int] = None
         self._on_open = on_open
         self._on_refresh = on_refresh
         self._on_select_dpi = on_select_dpi
@@ -529,7 +569,12 @@ class WindowsTrayIcon:
                     self._apply_icon(add=False)  # light/dark taskbar: redraw the glyphs
             except (OSError, ValueError):
                 pass
+        if msg == WM_DEVICECHANGE:
+            if wparam in (DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE) and lparam:
+                self._dispatch_device_change(lparam, arrived=(wparam == DBT_DEVICEARRIVAL))
+            return 1  # TRUE: never veto a device change
         if msg == WM_QUIT_TRAY:
+            self._unregister_device_notifications()
             nid = NOTIFYICONDATAW()
             nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
             nid.hWnd = hwnd
@@ -544,6 +589,35 @@ class WindowsTrayIcon:
             user32.PostQuitMessage(0)
             return 0
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    # ---- device change notifications ----------------------------------------------
+
+    def _register_device_notifications(self, hwnd: int) -> None:
+        """Ask Windows to tell this window about HID devices being plugged in or removed."""
+        if self._on_hid_change is None:
+            return
+        flt = DEV_BROADCAST_DEVICEINTERFACE_W()
+        flt.dbcc_size = ctypes.sizeof(DEV_BROADCAST_DEVICEINTERFACE_W)
+        flt.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE
+        flt.dbcc_classguid = GUID_DEVINTERFACE_HID
+        self._hdevnotify = user32.RegisterDeviceNotificationW(hwnd, ctypes.byref(flt), DEVICE_NOTIFY_WINDOW_HANDLE)
+
+    def _unregister_device_notifications(self) -> None:
+        if self._hdevnotify:
+            user32.UnregisterDeviceNotification(self._hdevnotify)
+            self._hdevnotify = None
+
+    def _dispatch_device_change(self, lparam: int, arrived: bool) -> None:
+        if self._on_hid_change is None:
+            return
+        try:
+            hdr = DEV_BROADCAST_HDR.from_address(lparam)
+            if hdr.dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE:
+                return
+            path = ctypes.wstring_at(lparam + DEV_BROADCAST_DEVICEINTERFACE_W.dbcc_name.offset)
+            self._on_hid_change(path, arrived)
+        except Exception:
+            pass  # a notification must never take the tray thread down
 
     def _run(self) -> None:
         self._icon_size = tray_icon_size()
@@ -562,6 +636,7 @@ class WindowsTrayIcon:
         with self._lock:
             self._hwnd = hwnd
         self._dark.init_window(hwnd)
+        self._register_device_notifications(hwnd)
         self._apply_icon(add=True)
         self._ready.set()
 
