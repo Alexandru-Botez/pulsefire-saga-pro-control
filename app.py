@@ -10,14 +10,17 @@ Features:
 
 import argparse
 import ctypes
+from ctypes import wintypes
 import os
 import sys
 import threading
 import tkinter as tk
-from tkinter import colorchooser, ttk
+from tkinter import colorchooser
 from typing import List, Optional, Tuple
 import winreg
 
+import icons
+import theme
 from hid_win32 import DeviceNotFoundError, HidError, NoReplyError, SagaProDevice
 from protocol import (
     BatteryInfo,
@@ -31,25 +34,37 @@ from protocol import (
     SUPPORTED_POLLING_RATES,
     clamp_dpi,
 )
+from gfx import hex_to_rgb, rgb_to_hex
 from tray_icon import TrayMenuSpec, WindowsTrayIcon
+from widgets import (
+    BatteryRing,
+    Button,
+    Card,
+    ColorDot,
+    LogSlider,
+    NumberField,
+    RadioDot,
+    Segmented,
+    StatTile,
+    StatusChip,
+    Toggle,
+    Ui,
+    make_label,
+)
 
 APP_NAME = "Pulsefire Saga Pro Control"
+APP_USER_MODEL_ID = "HyperX.PulsefireSagaProControl"
 RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_VALUE = "PulsefireSagaProControl"
 POLL_INTERVAL_MS = 30000  # 30s battery & connection refresh
 
-# Dark palette (HyperX-inspired)
-BG = "#11131A"
-CARD = "#1A1D28"
-CARD_ALT = "#222636"
-BORDER = "#2C3145"
-TEXT = "#F3F4F8"
-MUTED = "#98A0B8"
-ACCENT = "#E51937"
-ACCENT_HOVER = "#FF2A49"
-GREEN = "#22C55E"
-AMBER = "#FACC15"
-CYAN = "#38BDF8"
+CONTENT_WIDTH = 520       # 96-DPI pixels; scaled with the display
+CARD_PAD_X = 20
+INNER_WIDTH = CONTENT_WIDTH - 2 * CARD_PAD_X
+WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
+
+DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
+DEFAULT_COLORS = ((255, 0, 0), (0, 0, 255), (255, 255, 0), (0, 255, 0), (255, 255, 255))
 
 
 def is_startup_enabled() -> bool:
@@ -81,162 +96,185 @@ def set_startup_enabled(enable: bool) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------- Windows window chrome
+
+def set_app_user_model_id() -> None:
+    """Own taskbar identity, so Windows shows our icon instead of grouping under pythonw.exe."""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError):
+        pass
+
+
+def _colorref(hex_color: str) -> int:
+    r, g, b = hex_to_rgb(hex_color)
+    return r | (g << 8) | (b << 16)
+
+
+def apply_dark_title_bar(root: tk.Tk) -> None:
+    """Dark title bar matching the window (Windows 10 20H1+; caption colors on Windows 11)."""
+    try:
+        user32 = ctypes.windll.user32
+        dwmapi = ctypes.windll.dwmapi
+    except (AttributeError, OSError):
+        return
+    try:
+        user32.GetParent.argtypes = [wintypes.HWND]
+        user32.GetParent.restype = wintypes.HWND
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
+        hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+
+        def set_attr(attr: int, value: int) -> int:
+            val = wintypes.DWORD(value)
+            return dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val))
+
+        if set_attr(20, 1) != 0:          # DWMWA_USE_IMMERSIVE_DARK_MODE
+            set_attr(19, 1)               # same attribute on Windows 10 builds before 20H1
+        set_attr(35, _colorref(theme.BG))       # DWMWA_CAPTION_COLOR (Windows 11)
+        set_attr(36, _colorref(theme.TEXT_2))   # DWMWA_TEXT_COLOR
+        set_attr(34, _colorref(theme.BORDER))   # DWMWA_BORDER_COLOR
+        # SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+        user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020)
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------- DPI stage row
+
 class StageRow:
-    def __init__(
-        self,
-        parent: tk.Widget,
-        index: int,
-        active_var: tk.IntVar,
-        on_change: callable,
-    ) -> None:
+    """One DPI stage: active radio, LED color, log slider, numeric field and on/off switch."""
+
+    HEIGHT = 44
+
+    def __init__(self, app: "SagaProApp", parent: tk.Widget, ui: Ui, index: int) -> None:
+        self.app = app
+        self.ui = ui
         self.index = index
         self.enabled_var = tk.BooleanVar(value=(index < 4))
-        default_dpi = [400, 800, 1600, 3200, 6400][index]
-        self.dpi_var = tk.IntVar(value=default_dpi)
-        self.scale_var = tk.IntVar(value=min(default_dpi, 6400))
-        self.color: Tuple[int, int, int] = [
-            (255, 0, 0),
-            (0, 0, 255),
-            (255, 255, 0),
-            (0, 255, 0),
-            (255, 255, 255),
-        ][index]
-        self._on_change = on_change
-        self._active_var = active_var
+        self.dpi = DEFAULT_DPIS[index]
+        self.dpi_text = tk.StringVar(value=str(self.dpi))
+        self.color: Tuple[int, int, int] = DEFAULT_COLORS[index]
+        self.active = False
 
-        self.frame = tk.Frame(parent, bg=CARD_ALT, padx=10, pady=6)
-        self.frame.pack(fill="x", pady=3)
+        px = ui.px
+        self.w, self.h = px(INNER_WIDTH), px(self.HEIGHT)
+        cv = self.canvas = tk.Canvas(parent, width=self.w, height=self.h, bg=theme.SURFACE,
+                                     highlightthickness=0, bd=0)
+        cv.pack(fill="x", pady=px(2))
+        self._bg = cv.create_image(0, 0, anchor="nw")
+        cy = self.h / 2
 
-        self.radio = tk.Radiobutton(
-            self.frame,
-            text=f"Stage {index + 1}",
-            variable=active_var,
-            value=index,
-            bg=CARD_ALT,
-            fg=TEXT,
-            activebackground=CARD_ALT,
-            activeforeground=TEXT,
-            selectcolor=BG,
-            font=("Segoe UI", 9, "bold"),
-            command=self._on_active_pick,
-        )
-        self.radio.pack(side="left")
-
-        self.chk = tk.Checkbutton(
-            self.frame,
-            text="On",
-            variable=self.enabled_var,
-            bg=CARD_ALT,
-            fg=MUTED,
-            activebackground=CARD_ALT,
-            activeforeground=TEXT,
-            selectcolor=BG,
-            font=("Segoe UI", 9),
-            command=self._on_enable_toggle,
-        )
-        self.chk.pack(side="left", padx=(6, 10))
-
-        self.color_btn = tk.Button(
-            self.frame,
-            text="",
-            width=3,
-            relief="flat",
-            bd=0,
-            cursor="hand2",
-            bg=self.hex_color,
-            activebackground=self.hex_color,
-            command=self._pick_color,
-        )
-        self.color_btn.pack(side="left", padx=(0, 10))
-
-        self.scale = tk.Scale(
-            self.frame,
-            from_=DPI_MIN,
-            to=6400,
-            resolution=DPI_STEP,
-            orient="horizontal",
-            showvalue=False,
-            variable=self.scale_var,
-            bg=CARD_ALT,
-            fg=TEXT,
-            troughcolor=BG,
-            highlightthickness=0,
-            activebackground=ACCENT,
-            length=165,
-            command=self._on_scale_drag,
-        )
-        self.scale.pack(side="left", padx=(0, 10), fill="x", expand=True)
-
-        self.spin = tk.Spinbox(
-            self.frame,
-            from_=DPI_MIN,
-            to=DPI_MAX,
-            increment=DPI_STEP,
-            textvariable=self.dpi_var,
-            width=7,
-            bg=BG,
-            fg=TEXT,
-            insertbackground=TEXT,
-            buttonbackground=BORDER,
-            relief="flat",
-            font=("Segoe UI", 10, "bold"),
-            justify="right",
-            command=self._on_spin_change,
-        )
-        self.spin.pack(side="left")
-
-        tk.Label(
-            self.frame, text="DPI", bg=CARD_ALT, fg=MUTED, font=("Segoe UI", 9)
-        ).pack(side="left", padx=(5, 0))
+        # Left to right: radio · label · color · slider · field · switch
+        x = 12
+        self.radio = RadioDot(cv, ui, self._pick_active)
+        cv.create_window(px(x), cy, window=self.radio, anchor="w")
+        x += 16 + 12
+        self.label = cv.create_text(px(x), cy, anchor="w", text=f"Stage {index + 1}",
+                                    font=ui.font("body_bold"), fill=theme.TEXT_2)
+        cv.tag_bind(self.label, "<Button-1>", lambda e: self._pick_active())
+        x += 56 + 12
+        self.dot = ColorDot(cv, ui, self.hex_color, self._pick_color)
+        cv.create_window(px(x), cy, window=self.dot, anchor="w")
+        x += 18 + 12
+        switch_x = INNER_WIDTH - 12 - 36
+        field_x = switch_x - 12 - 64
+        self.slider = LogSlider(cv, ui, DPI_MIN, DPI_MAX, DPI_STEP, self.dpi, self._on_slider,
+                                width=field_x - 12 - x, color=self.hex_color)
+        cv.create_window(px(x), cy, window=self.slider, anchor="w")
+        self.field = NumberField(cv, ui, self.dpi_text, self._on_field_commit, self._on_field_step)
+        cv.create_window(px(field_x), cy, window=self.field, anchor="w")
+        self.switch = Toggle(cv, ui, self.enabled_var, self._on_enable_toggle)
+        cv.create_window(px(switch_x), cy, window=self.switch, anchor="w")
+        self._refresh_visuals()
 
     @property
     def hex_color(self) -> str:
-        r, g, b = self.color
-        return f"#{r:02X}{g:02X}{b:02X}"
+        return rgb_to_hex(self.color)
 
-    def _on_scale_drag(self, val: str) -> None:
-        self.dpi_var.set(int(float(val)))
-        self._on_change()
+    # ---- interactions -----------------------------------------------------------
 
-    def _on_spin_change(self) -> None:
-        try:
-            v = int(self.dpi_var.get())
-            self.scale_var.set(max(DPI_MIN, min(6400, v)))
-        except (ValueError, tk.TclError):
-            pass
-        self._on_change()
-
-    def _on_active_pick(self) -> None:
-        if not self.enabled_var.get():
-            self.enabled_var.set(True)
-        self._on_change()
-
-    def _on_enable_toggle(self) -> None:
-        self._on_change()
+    def _pick_active(self) -> None:
+        self.app.set_active_stage(self.index)
 
     def _pick_color(self) -> None:
-        chosen = colorchooser.askcolor(color=self.hex_color, title=f"Stage {self.index + 1} Indicator Color")
+        chosen = colorchooser.askcolor(color=self.hex_color, title=f"Stage {self.index + 1} Indicator Color",
+                                       parent=self.app.root)
         if chosen and chosen[0]:
-            r, g, b = (int(round(c)) for c in chosen[0])
-            self.color = (r, g, b)
-            self.color_btn.configure(bg=self.hex_color, activebackground=self.hex_color)
-            self._on_change()
+            self.color = tuple(int(round(c)) for c in chosen[0])  # type: ignore[assignment]
+            self._refresh_visuals()
+
+    def _on_slider(self, value: int, _final: bool) -> None:
+        self.dpi = value
+        self.dpi_text.set(str(value))
+
+    def _on_field_commit(self) -> None:
+        try:
+            value = clamp_dpi(int(self.dpi_text.get()))
+        except ValueError:
+            value = self.dpi
+        self.set_dpi(value)
+
+    def _on_field_step(self, steps: int) -> None:
+        self._on_field_commit()
+        self.set_dpi(clamp_dpi(self.dpi + steps * DPI_STEP))
+
+    def _on_enable_toggle(self) -> None:
+        self.app.on_stage_enable_changed(self)
+
+    # ---- state ------------------------------------------------------------------
+
+    def set_dpi(self, value: int) -> None:
+        self.dpi = clamp_dpi(value)
+        self.dpi_text.set(str(self.dpi))
+        self.slider.set_value(self.dpi)
+
+    def set_active(self, active: bool) -> None:
+        if active != self.active:
+            self.active = active
+            self._refresh_visuals()
+
+    def _refresh_visuals(self) -> None:
+        ui = self.ui
+        enabled = bool(self.enabled_var.get())
+        bg = theme.SURFACE_2 if self.active else theme.SURFACE
+        if self.active:
+            img = ui.rrect(self.w, self.h, ui.px(10), theme.SURFACE_2, theme.SURFACE, theme.ACCENT,
+                           max(1, ui.px(1)))
+            self.canvas.itemconfigure(self._bg, image=img)
+        else:
+            self.canvas.itemconfigure(self._bg, image="")
+        label_fg = theme.TEXT if self.active else (theme.TEXT_2 if enabled else theme.MUTED)
+        self.canvas.itemconfigure(self.label, fill=label_fg)
+        self.radio.set_bg(bg)
+        self.radio.set_selected(self.active)
+        self.dot.set_bg(bg)
+        self.dot.set_color(self.hex_color, dim=not enabled)
+        self.slider.set_bg(bg, theme.TRACK_ON_RAISED if self.active else theme.TRACK)
+        self.slider.set_color(self.hex_color)
+        self.slider.set_enabled(enabled)
+        self.field.set_style(bg, theme.BORDER_STRONG if self.active else theme.BORDER,
+                             theme.TEXT if enabled else theme.MUTED)
+        self.switch.set_bg(bg)
+
+    def refresh(self) -> None:
+        self._refresh_visuals()
 
     def load_stage(self, stage: DpiStage) -> None:
         self.enabled_var.set(stage.enabled)
-        self.dpi_var.set(stage.dpi)
-        self.scale_var.set(max(DPI_MIN, min(6400, stage.dpi)))
         self.color = stage.color
-        self.color_btn.configure(bg=self.hex_color, activebackground=self.hex_color)
+        self.set_dpi(stage.dpi)
+        self._refresh_visuals()
 
     def to_stage(self) -> DpiStage:
-        try:
-            dpi = clamp_dpi(int(self.dpi_var.get()))
-        except (ValueError, tk.TclError):
-            dpi = 800
-        self.dpi_var.set(dpi)
-        return DpiStage(dpi=dpi, color=self.color, enabled=bool(self.enabled_var.get()))
+        self._on_field_commit()
+        return DpiStage(dpi=clamp_dpi(self.dpi), color=self.color, enabled=bool(self.enabled_var.get()))
 
+
+# --------------------------------------------------------------------------- application
 
 class SagaProApp:
     def __init__(self, start_minimized: bool = False) -> None:
@@ -247,33 +285,34 @@ class SagaProApp:
         self.conn_label: str = "Searching..."
         self.asleep: bool = False
         self.connected: bool = False
-        self.startup_var: Optional[tk.BooleanVar] = None
         self._exiting = False
+        self._chrome_applied = False
 
         # Enable DPI awareness for sharp text & tray icons
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
+        set_app_user_model_id()
 
         self.root = tk.Tk()
+        self.root.withdraw()
         self.root.title(APP_NAME)
-        self.root.configure(bg=BG)
+        self.root.configure(bg=theme.BG)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        self.ui = Ui(self.root)
+        self._set_window_icon()
 
         self.active_stage_var = tk.IntVar(value=0)
         self.polling_var = tk.IntVar(value=1000)
         self.startup_var = tk.BooleanVar(value=is_startup_enabled())
         self.stage_rows: List[StageRow] = []
-        self.poll_buttons: dict[int, tk.Button] = {}
 
         self._build_ui()
 
-        if start_minimized:
-            self.root.withdraw()
-        else:
-            self._center_window()
+        if not start_minimized:
+            self.show_window(refresh=False)
 
         self.tray = WindowsTrayIcon(
             on_open=lambda: self.root.after(0, self.show_window),
@@ -289,225 +328,174 @@ class SagaProApp:
         self.refresh_async()
         self._schedule_poll()
 
+    # ---- window ---------------------------------------------------------------
+
+    def _set_window_icon(self) -> None:
+        """Title bar + taskbar icon (Tk picks the best size for each DPI)."""
+        try:
+            self._window_icons = [
+                self.ui.gfx_image(("appicon", s), lambda s=s: icons.app_icon(s)) for s in WINDOW_ICON_SIZES
+            ]
+            self.root.iconphoto(True, *self._window_icons)
+        except tk.TclError:
+            pass
+
     def _center_window(self) -> None:
         self.root.update_idletasks()
-        w = self.root.winfo_width()
-        h = self.root.winfo_height()
+        w = self.root.winfo_reqwidth()
+        h = self.root.winfo_reqheight()
         sw = self.root.winfo_screenwidth()
         sh = self.root.winfo_screenheight()
-        self.root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+        self.root.geometry(f"+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2)}")
 
     def _build_ui(self) -> None:
-        outer = tk.Frame(self.root, bg=BG, padx=18, pady=16)
-        outer.pack(fill="both", expand=True)
+        ui, px = self.ui, self.ui.px
+        outer = tk.Frame(self.root, bg=theme.BG, padx=px(20))
+        outer.pack(fill="both", expand=True, pady=(px(14), px(16)))
 
-        # Header
-        hdr = tk.Frame(outer, bg=BG)
-        hdr.pack(fill="x", pady=(0, 12))
-        tk.Label(
-            hdr, text="PULSEFIRE SAGA PRO", bg=BG, fg=TEXT, font=("Segoe UI", 14, "bold")
-        ).pack(side="left")
-        self.conn_badge = tk.Label(
-            hdr, text="Connecting...", bg=CARD_ALT, fg=MUTED, font=("Segoe UI", 9, "bold"), padx=10, pady=3
-        )
-        self.conn_badge.pack(side="right")
+        # Header: logo, product name, connection chip
+        hdr = tk.Frame(outer, bg=theme.BG)
+        hdr.pack(fill="x", pady=(0, px(12)))
+        logo_px = px(36)
+        self._logo = ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
+        tk.Label(hdr, image=self._logo, bg=theme.BG, bd=0).pack(side="left")
+        titles = tk.Frame(hdr, bg=theme.BG)
+        titles.pack(side="left", padx=(px(12), 0))
+        make_label(titles, ui, "PULSEFIRE SAGA PRO", "title", theme.TEXT, theme.BG).pack(anchor="w")
+        make_label(titles, ui, "HyperX wireless gaming mouse", "subtitle", theme.MUTED, theme.BG).pack(anchor="w")
+        self.conn_chip = StatusChip(hdr, ui, "Connecting...", theme.MUTED)
+        self.conn_chip.pack(side="right")
 
-        # Battery & Telemetry Card
-        bat_card = tk.Frame(outer, bg=CARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        bat_card.pack(fill="x", pady=(0, 12))
+        # Battery hero
+        hero = Card(outer, ui, CONTENT_WIDTH, padx=CARD_PAD_X, pady=18)
+        hero.pack(fill="x", pady=(0, px(12)))
+        body = hero.body
+        self.ring = BatteryRing(body, ui, 96)
+        self.ring.pack(side="left")
+        self.refresh_btn = Button(body, ui, ui.icon("refresh"), self.refresh_async, variant="icon",
+                                  width=36, height=36, bg=theme.SURFACE)
+        self.refresh_btn.pack(side="right", anchor="n")
+        mid = tk.Frame(body, bg=theme.SURFACE)
+        mid.pack(side="left", fill="both", expand=True, padx=(px(20), px(8)))
+        self.state_label = make_label(mid, ui, "Searching...", "state", theme.TEXT, theme.SURFACE, anchor="w")
+        self.state_label.pack(anchor="w", pady=(px(4), 0))
+        self.detail_label = make_label(mid, ui, "Waiting for mouse...", "small", theme.MUTED, theme.SURFACE,
+                                       anchor="w")
+        self.detail_label.pack(anchor="w", pady=(px(2), 0))
+        tiles = tk.Frame(mid, bg=theme.SURFACE)
+        tiles.pack(anchor="w", pady=(px(10), 0))
+        self.dpi_tile = StatTile(tiles, ui, "--", "DPI")
+        self.dpi_tile.pack(side="left")
+        self.hz_tile = StatTile(tiles, ui, "--", "Hz polling")
+        self.hz_tile.pack(side="left", padx=(px(8), 0))
 
-        bat_left = tk.Frame(bat_card, bg=CARD)
-        bat_left.pack(side="left", fill="x", expand=True)
-        self.bat_pct_label = tk.Label(
-            bat_left, text="--%", bg=CARD, fg=TEXT, font=("Segoe UI", 24, "bold")
-        )
-        self.bat_pct_label.pack(side="left")
+        # Polling rate
+        poll = Card(outer, ui, CONTENT_WIDTH, padx=CARD_PAD_X, pady=16)
+        poll.pack(fill="x", pady=(0, px(12)))
+        poll_hdr = tk.Frame(poll.body, bg=theme.SURFACE)
+        poll_hdr.pack(fill="x", pady=(0, px(10)))
+        make_label(poll_hdr, ui, "POLLING RATE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(poll_hdr, ui, "HZ", "label", theme.MUTED, theme.SURFACE).pack(side="right")
+        self.polling_seg = Segmented(poll.body, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES],
+                                     self.polling_var, lambda _v: None, width=INNER_WIDTH)
+        self.polling_seg.pack(anchor="w")
 
-        bat_meta = tk.Frame(bat_left, bg=CARD, padx=12)
-        bat_meta.pack(side="left")
-        self.bat_state_label = tk.Label(
-            bat_meta, text="Battery Status", bg=CARD, fg=TEXT, font=("Segoe UI", 10, "bold"), anchor="w"
-        )
-        self.bat_state_label.pack(fill="x")
-        self.bat_detail_label = tk.Label(
-            bat_meta, text="Waiting for mouse...", bg=CARD, fg=MUTED, font=("Segoe UI", 9), anchor="w"
-        )
-        self.bat_detail_label.pack(fill="x")
-
-        self.refresh_btn = tk.Button(
-            bat_card,
-            text="Refresh",
-            bg=CARD_ALT,
-            fg=TEXT,
-            activebackground=BORDER,
-            activeforeground=TEXT,
-            relief="flat",
-            padx=12,
-            pady=6,
-            cursor="hand2",
-            font=("Segoe UI", 9, "bold"),
-            command=self.refresh_async,
-        )
-        self.refresh_btn.pack(side="right")
-
-        # Polling Rate Card
-        poll_card = tk.Frame(outer, bg=CARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        poll_card.pack(fill="x", pady=(0, 12))
-        tk.Label(
-            poll_card, text="POLLING RATE", bg=CARD, fg=MUTED, font=("Segoe UI", 9, "bold"), anchor="w"
-        ).pack(fill="x", pady=(0, 8))
-
-        poll_row = tk.Frame(poll_card, bg=CARD)
-        poll_row.pack(fill="x")
-        for rate in SUPPORTED_POLLING_RATES:
-            btn = tk.Button(
-                poll_row,
-                text=f"{rate} Hz",
-                bg=CARD_ALT,
-                fg=TEXT,
-                activebackground=ACCENT,
-                activeforeground=TEXT,
-                relief="flat",
-                padx=10,
-                pady=6,
-                cursor="hand2",
-                font=("Segoe UI", 9, "bold"),
-                command=lambda r=rate: self._select_polling_ui(r),
-            )
-            btn.pack(side="left", expand=True, fill="x", padx=2)
-            self.poll_buttons[rate] = btn
-
-        # DPI Stages Card
-        dpi_card = tk.Frame(outer, bg=CARD, padx=14, pady=12, highlightbackground=BORDER, highlightthickness=1)
-        dpi_card.pack(fill="x", pady=(0, 12))
-
-        dpi_hdr = tk.Frame(dpi_card, bg=CARD)
-        dpi_hdr.pack(fill="x", pady=(0, 6))
-        tk.Label(
-            dpi_hdr, text="DPI STAGES (200 – 26,000)", bg=CARD, fg=MUTED, font=("Segoe UI", 9, "bold")
-        ).pack(side="left")
-
-        presets = tk.Frame(dpi_hdr, bg=CARD)
-        presets.pack(side="right")
-        tk.Label(presets, text="Active preset:", bg=CARD, fg=MUTED, font=("Segoe UI", 8)).pack(side="left", padx=(0, 4))
-        for val in (400, 800, 1600, 3200):
-            tk.Button(
-                presets,
-                text=str(val),
-                bg=CARD_ALT,
-                fg=TEXT,
-                activebackground=BORDER,
-                activeforeground=TEXT,
-                relief="flat",
-                padx=6,
-                pady=1,
-                cursor="hand2",
-                font=("Segoe UI", 8, "bold"),
-                command=lambda v=val: self._apply_preset_to_active(v),
-            ).pack(side="left", padx=2)
-
+        # DPI stages
+        dpi = Card(outer, ui, CONTENT_WIDTH, padx=CARD_PAD_X, pady=16)
+        dpi.pack(fill="x", pady=(0, px(12)))
+        dpi_hdr = tk.Frame(dpi.body, bg=theme.SURFACE)
+        dpi_hdr.pack(fill="x", pady=(0, px(6)))
+        make_label(dpi_hdr, ui, "DPI STAGES", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(dpi_hdr, ui, f"{DPI_MIN} – {DPI_MAX:,}", "tiny", theme.MUTED, theme.SURFACE).pack(
+            side="left", padx=(px(8), 0))
+        for val in (3200, 1600, 800, 400):
+            Button(dpi_hdr, ui, str(val), lambda v=val: self._apply_preset_to_active(v), variant="chip",
+                   width=44, height=24, radius=6, bg=theme.SURFACE).pack(side="right", padx=(px(4), 0))
+        make_label(dpi_hdr, ui, "Quick set", "tiny", theme.MUTED, theme.SURFACE).pack(side="right", padx=(0, px(4)))
         for i in range(MAX_STAGES):
-            row = StageRow(dpi_card, i, self.active_stage_var, self._on_ui_edited)
-            self.stage_rows.append(row)
+            self.stage_rows.append(StageRow(self, dpi.body, ui, i))
+        self.set_active_stage(0, enable=False)
 
-        # Action Bar
-        actions = tk.Frame(outer, bg=BG)
-        actions.pack(fill="x", pady=(2, 8))
+        # Actions
+        actions = tk.Frame(outer, bg=theme.BG)
+        actions.pack(fill="x", pady=(px(2), px(12)))
+        self.apply_live_btn = Button(actions, ui, "Apply live", lambda: self.apply_settings_async(save_onboard=False),
+                                     variant="secondary", width=212, height=40)
+        self.apply_live_btn.pack(side="left")
+        self.save_btn = Button(actions, ui, "Save to mouse", lambda: self.apply_settings_async(save_onboard=True),
+                               variant="primary", width=CONTENT_WIDTH - 212 - 10, height=40)
+        self.save_btn.pack(side="right")
 
-        self.apply_live_btn = tk.Button(
-            actions,
-            text="Apply Live",
-            bg=CARD_ALT,
-            fg=TEXT,
-            activebackground=BORDER,
-            activeforeground=TEXT,
-            relief="flat",
-            padx=14,
-            pady=8,
-            cursor="hand2",
-            font=("Segoe UI", 10, "bold"),
-            command=lambda: self.apply_settings_async(save_onboard=False),
-        )
-        self.apply_live_btn.pack(side="left", fill="x", expand=True, padx=(0, 6))
-
-        self.save_btn = tk.Button(
-            actions,
-            text="Apply & Save to Mouse",
-            bg=ACCENT,
-            fg=TEXT,
-            activebackground=ACCENT_HOVER,
-            activeforeground=TEXT,
-            relief="flat",
-            padx=16,
-            pady=8,
-            cursor="hand2",
-            font=("Segoe UI", 10, "bold"),
-            command=lambda: self.apply_settings_async(save_onboard=True),
-        )
-        self.save_btn.pack(side="left", fill="x", expand=True, padx=(6, 0))
-
-        # Footer (Startup + Status)
-        footer = tk.Frame(outer, bg=BG)
+        # Footer: startup switch + status
+        footer = tk.Frame(outer, bg=theme.BG)
         footer.pack(fill="x")
-        tk.Checkbutton(
-            footer,
-            text="Start minimized with Windows",
-            variable=self.startup_var,
-            bg=BG,
-            fg=MUTED,
-            activebackground=BG,
-            activeforeground=TEXT,
-            selectcolor=CARD,
-            font=("Segoe UI", 9),
-            command=self._on_startup_checkbox,
-        ).pack(side="left")
+        Toggle(footer, ui, self.startup_var, self._on_startup_checkbox, width=30, height=16, bg=theme.BG).pack(
+            side="left")
+        startup_lbl = make_label(footer, ui, "Start minimized with Windows", "small", theme.MUTED, theme.BG,
+                                 cursor="hand2")
+        startup_lbl.pack(side="left", padx=(px(8), 0))
+        startup_lbl.bind("<Button-1>", lambda e: (self.startup_var.set(not self.startup_var.get()),
+                                                  self._on_startup_checkbox()))
+        self.status_text = make_label(footer, ui, "", "tiny", theme.MUTED, theme.BG, justify="right",
+                                      wraplength=px(250))
+        self.status_text.pack(side="right")
+        self.status_icon = make_label(footer, ui, "", "icon_small", theme.MUTED, theme.BG)
+        self.status_icon.pack(side="right", padx=(0, px(6)))
+        self._set_status("Closing this window keeps the tray icon running.")
 
-        self.status_label = tk.Label(
-            footer, text="Closing this window keeps the tray icon running.", bg=BG, fg=MUTED, font=("Segoe UI", 8)
-        )
-        self.status_label.pack(side="right")
+    # ---- UI events ----------------------------------------------------------------
 
-        self._refresh_polling_buttons()
+    def set_active_stage(self, idx: int, enable: bool = True) -> None:
+        if not (0 <= idx < len(self.stage_rows)):
+            return
+        self.active_stage_var.set(idx)
+        if enable and not self.stage_rows[idx].enabled_var.get():
+            self.stage_rows[idx].enabled_var.set(True)
+        for i, row in enumerate(self.stage_rows):
+            row.set_active(i == idx)
+            row.refresh()
 
-    def _on_ui_edited(self) -> None:
-        # Guarantee at least one stage remains enabled
-        if not any(row.enabled_var.get() for row in self.stage_rows):
-            self.stage_rows[0].enabled_var.set(True)
-
-    def _select_polling_ui(self, rate: int) -> None:
-        self.polling_var.set(rate)
-        self._refresh_polling_buttons()
-
-    def _refresh_polling_buttons(self) -> None:
-        current = self.polling_var.get()
-        for rate, btn in self.poll_buttons.items():
-            if rate == current:
-                btn.configure(bg=ACCENT, fg=TEXT)
-            else:
-                btn.configure(bg=CARD_ALT, fg=MUTED)
+    def on_stage_enable_changed(self, row: StageRow) -> None:
+        # Guarantee at least one stage remains enabled, and keep the active stage enabled.
+        if not any(r.enabled_var.get() for r in self.stage_rows):
+            row.enabled_var.set(True)
+        active = self.active_stage_var.get()
+        if not self.stage_rows[active].enabled_var.get():
+            active = next(i for i, r in enumerate(self.stage_rows) if r.enabled_var.get())
+        self.set_active_stage(active, enable=False)
 
     def _apply_preset_to_active(self, dpi: int) -> None:
         idx = self.active_stage_var.get()
         if 0 <= idx < len(self.stage_rows):
-            self.stage_rows[idx].dpi_var.set(dpi)
-            self.stage_rows[idx].scale_var.set(max(DPI_MIN, min(6400, dpi)))
-            self.stage_rows[idx].enabled_var.set(True)
+            row = self.stage_rows[idx]
+            row.set_dpi(dpi)
+            row.enabled_var.set(True)
+            row.refresh()
 
     def _on_startup_checkbox(self) -> None:
         want = bool(self.startup_var.get())
         if not set_startup_enabled(want):
             self.startup_var.set(is_startup_enabled())
-            self._set_status("Could not update Windows startup setting.", error=True)
+            self._set_status("Could not update Windows startup setting.", kind="error")
         else:
-            self._set_status("Startup setting updated." if want else "Removed from Windows startup.")
+            self._set_status("Will start minimized with Windows." if want else "Removed from Windows startup.",
+                             kind="ok")
 
     def toggle_startup(self) -> None:
         new_val = not is_startup_enabled()
         set_startup_enabled(new_val)
         self.startup_var.set(is_startup_enabled())
 
-    def _set_status(self, msg: str, error: bool = False) -> None:
-        self.status_label.configure(text=msg, fg=ACCENT if error else MUTED)
+    def _set_status(self, msg: str, kind: str = "info") -> None:
+        icon, color = {
+            "ok": ("check", theme.SUCCESS),
+            "error": ("error", theme.DANGER),
+            "busy": ("sync", theme.MUTED),
+        }.get(kind, (None, theme.MUTED))
+        self.status_icon.configure(text=self.ui.icon(icon) if icon else "", fg=color)
+        self.status_text.configure(text=msg, fg=theme.DANGER if kind == "error" else theme.MUTED)
+
+    # ---- device polling -------------------------------------------------------------
 
     def _schedule_poll(self) -> None:
         if not self._exiting:
@@ -520,7 +508,7 @@ class SagaProApp:
 
     def refresh_async(self, silent: bool = False) -> None:
         if not silent:
-            self._set_status("Reading mouse state...")
+            self._set_status("Reading mouse state...", kind="busy")
         threading.Thread(target=self._refresh_worker, args=(silent,), daemon=True).start()
 
     def _refresh_worker(self, silent: bool) -> None:
@@ -562,46 +550,51 @@ class SagaProApp:
             bat = self.battery
             table = self.dpi_table
 
-        self.conn_badge.configure(
-            text=conn_label,
-            fg=GREEN if (connected and not asleep) else (AMBER if asleep else MUTED),
-        )
+        dot = theme.SUCCESS if (connected and not asleep) else (theme.WARNING if asleep else theme.MUTED)
+        self.conn_chip.set(conn_label, dot)
 
         if bat is not None and not asleep:
             charging = bat.charge == ChargeStatus.CHARGING
-            pct_color = CYAN if charging else (GREEN if bat.level >= 50 else (AMBER if bat.level >= 20 else ACCENT))
-            self.bat_pct_label.configure(text=f"{bat.level}%", fg=pct_color)
-            self.bat_state_label.configure(text=f"Battery · {bat.charge.label}")
-            self.bat_detail_label.configure(
-                text=f"{bat.voltage_mv / 1000:.2f} V  ·  {bat.temperature_c}°C"
-            )
-            dpi_txt = f"{table.active_dpi} DPI | {table.polling_rate} Hz" if table else ""
-            tip = f"Pulsefire Saga Pro ({conn_label})\nBattery: {bat.level}% ({bat.charge.label})"
-            if dpi_txt:
-                tip += f"\n{dpi_txt}"
+            color = theme.battery_color(bat.level, charging)
+            self.ring.set_state(bat.level, color, f"{bat.level}%", "BATTERY", theme.TEXT)
+            self.state_label.configure(text=bat.charge.label)
+            self.detail_label.configure(text=f"{bat.voltage_mv / 1000:.2f} V  ·  {bat.temperature_c} °C")
+            tip = f"Pulsefire Saga Pro · {bat.level}% ({bat.charge.label})"
+            if table:
+                tip += f"\n{table.active_dpi} DPI · {table.polling_rate} Hz"
+            tip += f"\n{conn_label}"
             self.tray.update(bat.level, charging, False, tip)
         elif asleep:
-            self.bat_pct_label.configure(text="ZZ", fg=AMBER)
-            self.bat_state_label.configure(text="Mouse Asleep")
-            self.bat_detail_label.configure(text="Move or click the mouse to wake it.")
-            self.tray.update(None, False, True, f"Pulsefire Saga Pro ({conn_label})")
+            self.ring.set_state(None, theme.WARNING, "zZ", "ASLEEP", theme.WARNING)
+            self.state_label.configure(text="Mouse asleep")
+            self.detail_label.configure(text="Move or click the mouse to wake it.")
+            self.tray.update(None, False, True, f"Pulsefire Saga Pro · Asleep\n{conn_label}")
         else:
-            self.bat_pct_label.configure(text="--%", fg=MUTED)
-            self.bat_state_label.configure(text="Disconnected")
-            self.bat_detail_label.configure(text="Plug in the mouse or 2.4 GHz dongle.")
-            self.tray.update(None, False, False, "Pulsefire Saga Pro — Disconnected")
+            self.ring.set_state(None, theme.MUTED, "--", "BATTERY", theme.MUTED)
+            self.state_label.configure(text="Disconnected")
+            self.detail_label.configure(text="Plug in the mouse or the 2.4 GHz dongle.")
+            self.tray.update(None, False, False, "Pulsefire Saga Pro · Disconnected")
+
+        if table is not None and connected:
+            self.dpi_tile.set(f"{table.active_dpi}", f"DPI · Stage {table.active_stage + 1}")
+            self.hz_tile.set(f"{table.polling_rate}", "Hz polling")
+        else:
+            self.dpi_tile.set("--", "DPI", theme.MUTED)
+            self.hz_tile.set("--", "Hz polling", theme.MUTED)
 
         if table is not None and not silent:
             self.polling_var.set(table.polling_rate)
-            self._refresh_polling_buttons()
-            self.active_stage_var.set(table.active_stage)
+            self.polling_seg.refresh()
             for i, stage in enumerate(table.stages):
                 self.stage_rows[i].load_stage(stage)
+            self.set_active_stage(table.active_stage, enable=False)
 
         if err:
-            self._set_status(err, error=True)
+            self._set_status(err, kind="error")
         elif not silent and table is not None:
-            self._set_status(f"Synced: {table.active_dpi} DPI · {table.polling_rate} Hz")
+            self._set_status(f"Synced · {table.active_dpi} DPI · {table.polling_rate} Hz", kind="ok")
+
+    # ---- writing ----------------------------------------------------------------------
 
     def _collect_table_from_ui(self) -> DpiTable:
         stages = [row.to_stage() for row in self.stage_rows]
@@ -611,14 +604,18 @@ class SagaProApp:
         active = self.active_stage_var.get()
         if not (0 <= active < len(stages)) or not stages[active].enabled:
             active = next(i for i, s in enumerate(stages) if s.enabled)
-            self.active_stage_var.set(active)
+            self.set_active_stage(active, enable=False)
         return DpiTable(polling_rate=self.polling_var.get(), active_stage=active, stages=stages)
 
     def apply_settings_async(self, save_onboard: bool = True) -> None:
         table = self._collect_table_from_ui()
-        action = "Saving to mouse..." if save_onboard else "Applying live..."
-        self._set_status(action)
+        self._set_status("Saving to mouse..." if save_onboard else "Applying live...", kind="busy")
+        self._set_write_buttons(False)
         threading.Thread(target=self._write_worker, args=(table, save_onboard), daemon=True).start()
+
+    def _set_write_buttons(self, enabled: bool) -> None:
+        self.apply_live_btn.set_enabled(enabled)
+        self.save_btn.set_enabled(enabled)
 
     def _write_worker(self, table: DpiTable, save_onboard: bool) -> None:
         try:
@@ -629,14 +626,19 @@ class SagaProApp:
             if confirmed.polling_rate != table.polling_rate:
                 note = f" (mouse capped polling to {confirmed.polling_rate} Hz in this mode)"
             prefix = "Saved to mouse" if save_onboard else "Applied live"
-            msg = f"{prefix}: {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
+            msg = f"{prefix} · {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
             self.root.after(0, lambda: self._after_write_ok(msg))
         except Exception as exc:
-            self.root.after(0, lambda e=str(exc): self._set_status(f"Write failed: {e}", error=True))
+            self.root.after(0, lambda e=str(exc): self._after_write_failed(e))
 
     def _after_write_ok(self, msg: str) -> None:
+        self._set_write_buttons(True)
         self._sync_ui_from_state(silent=False)
-        self._set_status(msg)
+        self._set_status(msg, kind="ok")
+
+    def _after_write_failed(self, err: str) -> None:
+        self._set_write_buttons(True)
+        self._set_status(f"Write failed: {err}", kind="error")
 
     def quick_set_dpi_stage(self, stage_idx: int) -> None:
         with self.state_lock:
@@ -663,43 +665,68 @@ class SagaProApp:
         )
         threading.Thread(target=self._write_worker, args=(new_table, True), daemon=True).start()
 
+    # ---- tray ---------------------------------------------------------------------------
+
     def _build_tray_menu_spec(self) -> TrayMenuSpec:
         with self.state_lock:
             bat = self.battery
             table = self.dpi_table
             conn = self.conn_label
             asleep = self.asleep
+            connected = self.connected
 
         if bat and not asleep:
-            status = f"Battery: {bat.level}% ({bat.charge.label}) · {bat.voltage_mv / 1000:.2f}V"
+            status = f"{bat.level}% · {bat.charge.label} · {bat.voltage_mv / 1000:.2f} V"
         else:
             status = f"Pulsefire Saga Pro — {conn}"
 
         dpi_items = []
+        active_color = None
         if table:
             for i, s in enumerate(table.stages):
                 if s.enabled:
-                    dpi_items.append((i, f"Stage {i + 1}: {s.dpi} DPI", i == table.active_stage))
+                    dpi_items.append((i, f"Stage {i + 1}\t{s.dpi} DPI", i == table.active_stage, s.color))
+            active_color = table.stages[table.active_stage].color
         else:
-            dpi_items.append((0, "(Not synced yet)", False))
+            dpi_items.append((0, "(Not synced yet)", False, None))
 
-        poll_items = []
         cur_rate = table.polling_rate if table else 0
-        for rate in SUPPORTED_POLLING_RATES:
-            poll_items.append((rate, f"{rate} Hz", rate == cur_rate))
+        poll_items = [(rate, f"{rate} Hz", rate == cur_rate) for rate in SUPPORTED_POLLING_RATES]
 
         return TrayMenuSpec(
             status_text=status,
             dpi_items=dpi_items,
             polling_items=poll_items,
             startup_enabled=is_startup_enabled(),
+            dpi_summary=f"{table.active_dpi}" if (table and connected) else "",
+            polling_summary=f"{table.polling_rate} Hz" if (table and connected) else "",
+            active_color=active_color,
         )
 
-    def show_window(self) -> None:
+    def show_window(self, refresh: bool = True) -> None:
+        first = not self._chrome_applied
+        if first:
+            # Map the window invisibly so the cards can size themselves and the dark
+            # title bar is applied before anything is shown (no white flash).
+            try:
+                self.root.attributes("-alpha", 0.0)
+            except tk.TclError:
+                pass
         self.root.deiconify()
+        if first:
+            self.root.update()
+            self._center_window()
+            self.root.update_idletasks()
+            apply_dark_title_bar(self.root)
+            self._chrome_applied = True
+            try:
+                self.root.attributes("-alpha", 1.0)
+            except tk.TclError:
+                pass
         self.root.lift()
         self.root.focus_force()
-        self.refresh_async()
+        if refresh:
+            self.refresh_async()
 
     def hide_window(self) -> None:
         self.root.withdraw()
