@@ -11,7 +11,7 @@ from __future__ import annotations
 import time
 import tkinter as tk
 import uuid
-from tkinter import colorchooser, messagebox
+from tkinter import messagebox
 from typing import Callable, List, Optional, Sequence, Tuple
 
 import theme
@@ -29,7 +29,9 @@ from lighting import (
     gradient_at,
     loop_seconds,
 )
-from widgets import Button, Card, Slider, Toggle, Ui, WHITE, make_label
+import icons
+from color_picker import open_color_popover, rainbow_plus
+from widgets import Button, Card, Slider, Toggle, Tooltip, Ui, WHITE, make_label
 
 RGB = Tuple[int, int, int]
 
@@ -53,7 +55,8 @@ def strip_photo(master: tk.Misc, colors: Sequence[RGB], w: int, h: int) -> tk.Ph
 
 
 def swatch_image(ui: Ui, d: int, color: str, ring: Optional[str], bg_ring_gap: bool = True) -> tk.PhotoImage:
-    """Color disc with an optional outer ring (transparent gap between them)."""
+    """Color disc with an optional outer ring (transparent gap between them). Any color can come
+    in here, so it is cached as volatile: the caller keeps the image while it shows it."""
     rw = max(1.5, 2 * ui.scale)
     gap = max(2.0, 2 * ui.scale) if ring else 0.0
 
@@ -65,7 +68,7 @@ def swatch_image(ui: Ui, d: int, color: str, ring: Optional[str], bg_ring_gap: b
         img.fill(sd_circle(c, c, c - (rw + gap if ring else 0.5)), color)
         return img
 
-    return ui.gfx_image(("swatch", d, color, ring), build)
+    return ui.gfx_image(("swatch", d, color, ring), build, volatile=True)
 
 
 # --------------------------------------------------------------------------- effect tiles
@@ -133,27 +136,35 @@ class EffectTiles(tk.Canvas):
 # --------------------------------------------------------------------------- color editor
 
 class ColorEditor(tk.Canvas):
-    """Colors of the effect: one or two swatches plus quick colors, a gradient with
-    draggable stops, or a note for effects with built-in colors."""
+    """Colors of the effect: one or two color wells plus quick colors and an "any color" button,
+    a gradient with draggable stops, or a note for effects with built-in colors. The wells, the
+    rainbow button and a click on a gradient stop open the color picker panel."""
 
     HEIGHT = 52
+    ROW_Y = 17           # center of the swatch row
+    WELL_H = 30
 
     def __init__(self, parent: tk.Misc, ui: Ui, width: int, on_change: Callable[[], None],
-                 root: tk.Misc) -> None:
+                 recents: Optional[List[str]] = None, on_recents: Optional[Callable[[], None]] = None) -> None:
         self.ui = ui
         self._width = ui.px(width)
         self._height = ui.px(self.HEIGHT)
         super().__init__(parent, width=self._width, height=self._height, bg=theme.SURFACE, highlightthickness=0, bd=0)
-        self._dialog_parent = root
         self._on_change = on_change
+        self._recents = recents if recents is not None else []
+        self._on_recents = on_recents
         self.preset: Optional[Preset] = None
         self._sel = 0             # selected swatch / stop
         self._drag: Optional[dict] = None
+        self._hover: Optional[str] = None
+        self._picking: Optional[str] = None      # hit tag of what the open picker edits
         self._imgs: List[tk.PhotoImage] = []
         self.bind("<ButtonPress-1>", self._press)
         self.bind("<B1-Motion>", self._motion)
         self.bind("<ButtonRelease-1>", self._release)
         self.bind("<Button-3>", self._right_click)
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda e: self._set_hover(None))
 
     # ---- geometry ---------------------------------------------------------------
     def _bar(self) -> Tuple[int, int, int, int]:
@@ -165,17 +176,21 @@ class ColorEditor(tk.Canvas):
         return x0 + (x1 - x0) * pos
 
     def _swatch_layout(self) -> List[Tuple[str, int, int, int]]:
-        """(kind, index, x, diameter) for the swatch modes; kind 'main' or 'quick'."""
+        """(kind, index, x, width) for the swatch modes: 'well' (color well, opens the picker),
+        'quick' (quick color) and 'custom' (rainbow "+", opens the picker)."""
         px = self.ui.px
         out, x = [], 0
-        mains = 2 if self.preset and self.preset.spec.colors == "two" else 1
-        for i in range(mains):
-            out.append(("main", i, x, px(32)))
-            x += px(32) + px(8)
-        x += px(10)
+        two = self.preset is not None and self.preset.spec.colors == "two"
+        for i in range(2 if two else 1):
+            w = px(60 if two else 118)
+            out.append(("well", i, x, w))
+            x += w + px(6)
+        x += px(8)
+        gap = px(6 if two else 7)      # two wider wells: the quick colors sit a little closer
         for i in range(len(QUICK_COLORS)):
-            out.append(("quick", i, x, px(22)))
-            x += px(22) + px(9)
+            out.append(("quick", i, x, px(20)))
+            x += px(20) + gap
+        out.append(("custom", 0, x, px(22)))
         return out
 
     # ---- drawing ----------------------------------------------------------------
@@ -186,6 +201,10 @@ class ColorEditor(tk.Canvas):
         self._sel = min(self._sel, len(preset.stops) - 1)
         self.redraw()
 
+    def _target_index(self) -> int:
+        """Which color the quick colors and the picker change in the swatch modes."""
+        return self._sel if self.preset is not None and self.preset.spec.colors == "two" else 0
+
     def redraw(self) -> None:
         self.delete("all")
         self._imgs.clear()
@@ -193,23 +212,31 @@ class ColorEditor(tk.Canvas):
         if p is None:
             return
         mode = p.spec.colors
-        px = self.ui.px
+        ui, px = self.ui, self.ui.px
         if mode in ("one", "two"):
-            cy = px(17)
+            cy = px(self.ROW_Y)
             colors = p.colors
-            for kind, i, x, d in self._swatch_layout():
-                if kind == "main":
-                    color = colors[i]
-                    ring = theme.ACCENT if (mode == "two" and i == self._sel) else theme.BORDER_STRONG
-                else:
+            target = colors[self._target_index()]
+            for kind, i, x, w in self._swatch_layout():
+                tag = f"{kind}:{i}"
+                if kind == "well":
+                    self._draw_well(x, cy, w, colors[i], selected=(mode == "two" and i == self._sel),
+                                    hover=self._hover == tag or self._picking == tag, show_hex=(mode == "one"),
+                                    tag=tag, number=(i + 1) if mode == "two" else None)
+                elif kind == "quick":
                     color = QUICK_COLORS[i]
-                    target = colors[self._sel if mode == "two" else 0]
                     ring = theme.TEXT_2 if color.upper() == target.upper() else None
-                img = swatch_image(self.ui, d, color, ring)
-                self._imgs.append(img)
-                self.create_image(x, cy, image=img, anchor="w", tags=(f"{kind}:{i}", "hit"))
-            hint = "Click a color to pick any shade" if mode == "one" else "Select 1 or 2, then pick a color"
-            self.create_text(0, self._height - px(4), text=hint, anchor="sw", font=self.ui.font("tiny"), fill=theme.MUTED)
+                    img = swatch_image(ui, w, color, ring)
+                    self._imgs.append(img)
+                    self.create_image(x, cy, image=img, anchor="w", tags=(tag, "hit"))
+                else:
+                    d = w + (px(2) if self._hover == tag else 0)
+                    img = ui.gfx_image(("rainbow-plus", d), lambda d=d: rainbow_plus(d, theme.SURFACE_2))
+                    self._imgs.append(img)
+                    self.create_image(x + w / 2, cy, image=img, tags=(tag, "hit"))
+            hint = ("Pick a quick color, or open the picker for any shade" if mode == "one"
+                    else "Select 1 or 2, then pick a color")
+            self.create_text(0, self._height - px(4), text=hint, anchor="sw", font=ui.font("tiny"), fill=theme.MUTED)
         elif mode == "gradient":
             x0, y0, x1, y1 = self._bar()
             n = max(1, x1 - x0)
@@ -221,19 +248,43 @@ class ColorEditor(tk.Canvas):
             d = px(18)
             for i, (pos, color) in enumerate(p.stops):
                 ring = theme.ACCENT if i == self._sel else WHITE
-                img = swatch_image(self.ui, d, color, ring)
+                img = swatch_image(ui, d + (px(2) if self._hover == f"stop:{i}" else 0), color, ring)
                 self._imgs.append(img)
                 self.create_image(self._stop_x(pos), (y0 + y1) / 2, image=img, tags=(f"stop:{i}", "hit"))
-            self.create_text(0, self._height - px(2), anchor="sw", font=self.ui.font("tiny"), fill=theme.MUTED,
-                             text="Click the bar to add a color · drag to move · right-click to remove")
+            self.create_text(0, self._height - px(2), anchor="sw", font=ui.font("tiny"), fill=theme.MUTED,
+                             text="Click the bar to add · click a color to edit · drag to move · right-click to remove")
         else:
             n = self._width
             cols = [color_at(p, i / n) for i in range(0, n, 2)]
             strip = strip_photo(self, cols, n, px(14))
             self._imgs.append(strip)
             self.create_image(0, px(8), image=strip, anchor="nw")
-            self.create_text(0, self._height - px(4), anchor="sw", font=self.ui.font("tiny"), fill=theme.MUTED,
+            self.create_text(0, self._height - px(4), anchor="sw", font=ui.font("tiny"), fill=theme.MUTED,
                              text="This effect uses its own colors.")
+
+    def _draw_well(self, x: int, cy: int, w: int, color: str, selected: bool, hover: bool, show_hex: bool,
+                   tag: str, number: Optional[int]) -> None:
+        """Color well: a button-like box with the color, its hex code and a pencil."""
+        ui, px = self.ui, self.ui.px
+        h = px(self.WELL_H)
+        fill = theme.SURFACE_HOVER if hover else theme.SURFACE_2
+        border = theme.ACCENT if selected else (theme.TEXT_3 if hover else theme.BORDER_STRONG)
+        img = ui.rrect(w, h, px(8), fill, theme.SURFACE, border, max(1, px(1.5 if selected else 1)))
+        self._imgs.append(img)
+        tags = (tag, "hit")
+        self.create_image(x, cy, image=img, anchor="w", tags=tags)
+        chip = px(18 if number is None else 16)
+        chip_img = ui.rrect(chip, chip, px(5), color, fill, theme.BORDER_STRONG, max(1, px(1)), volatile=True)
+        self._imgs.append(chip_img)
+        self.create_image(x + px(6), cy, image=chip_img, anchor="w", tags=tags)
+        if show_hex:
+            self.create_text(x + px(6) + chip + px(8), cy, text=color.upper(), anchor="w", font=ui.font("small"),
+                             fill=theme.TEXT_2, tags=tags)
+        elif number is not None:
+            self.create_text(x + px(6) + chip + px(6), cy, text=str(number), anchor="w", font=ui.font("small"),
+                             fill=theme.TEXT_3, tags=tags)
+        self.create_text(x + w - px(12), cy, text=ui.icon("edit"), font=ui.font("icon_small"),
+                         fill=theme.TEXT if hover else theme.TEXT_3, tags=tags)
 
     # ---- interaction ------------------------------------------------------------
     def _hit(self, e: tk.Event) -> Optional[Tuple[str, int]]:
@@ -243,6 +294,17 @@ class ColorEditor(tk.Canvas):
                     kind, idx = tag.split(":")
                     return kind, int(idx)
         return None
+
+    def _set_hover(self, tag: Optional[str]) -> None:
+        if tag != self._hover:
+            self._hover = tag
+            self.configure(cursor="hand2" if tag else "")
+            self.redraw()
+
+    def _on_motion(self, e: tk.Event) -> None:
+        if self._drag is None:
+            hit = self._hit(e)
+            self._set_hover(f"{hit[0]}:{hit[1]}" if hit else None)
 
     def _set_color(self, index: int, color: str) -> None:
         p = self.preset
@@ -257,12 +319,37 @@ class ColorEditor(tk.Canvas):
         self.redraw()
         self._on_change()
 
-    def _pick(self, index: int) -> None:
+    def _item_box(self, tag: str) -> Tuple[int, int, int, int]:
+        """Screen box of a well / swatch / stop: the picker opens below it."""
+        box = self.bbox(tag) or (0, 0, self._width, self._height)
+        rx, ry = self.winfo_rootx(), self.winfo_rooty()
+        return rx + box[0], ry + box[1], rx + box[2], ry + box[3]
+
+    def _pick(self, index: int, tag: str) -> None:
+        """Open the color picker for color `index` (swatch modes) or stop `index` (gradient)."""
         p = self.preset
         current = p.colors[index] if p.spec.colors in ("one", "two") else p.stops[index][1]
-        chosen = colorchooser.askcolor(color=current, title="LED color", parent=self._dialog_parent)
-        if chosen and chosen[1]:
-            self._set_color(index, rgb_to_hex(tuple(int(round(c)) for c in chosen[0])))
+        preset_id = p.id
+
+        def on_change(color: str, _final: bool) -> None:
+            if self.preset is not None and self.preset.id == preset_id:
+                self._set_color(index, color)
+
+        def on_close(_color: str, _keep: bool) -> None:
+            self._picking = None
+            try:
+                self.redraw()
+            except tk.TclError:
+                return                      # closed together with the window
+            if self._on_recents is not None:
+                self._on_recents()
+
+        self._picking = tag
+        self.redraw()
+        mode = p.spec.colors
+        title = "GRADIENT COLOR" if mode == "gradient" else (f"COLOR {index + 1}" if mode == "two" else "LED COLOR")
+        open_color_popover(self, self.ui, current, on_change, self._item_box(tag), title=title,
+                           recents=self._recents, on_close=on_close)
 
     def _press(self, e: tk.Event) -> None:
         p = self.preset
@@ -274,14 +361,17 @@ class ColorEditor(tk.Canvas):
             if not hit:
                 return
             kind, i = hit
-            if kind == "main":
+            if kind == "well":
                 if mode == "two" and i != self._sel:
                     self._sel = i
                     self.redraw()
                 else:
-                    self._pick(i)
+                    self._pick(i, f"well:{i}")
             elif kind == "quick":
-                self._set_color(self._sel if mode == "two" else 0, QUICK_COLORS[i])
+                self._set_color(self._target_index(), QUICK_COLORS[i])
+            elif kind == "custom":
+                t = self._target_index()
+                self._pick(t, f"well:{t}")
         elif mode == "gradient":
             if hit and hit[0] == "stop":
                 self._sel = hit[1]
@@ -314,7 +404,7 @@ class ColorEditor(tk.Canvas):
     def _release(self, _e: tk.Event) -> None:
         d, self._drag = self._drag, None
         if d and not d["moved"]:
-            self._pick(d["index"])
+            self._pick(d["index"], f"stop:{d['index']}")
 
     def _right_click(self, e: tk.Event) -> None:
         p = self.preset
@@ -657,7 +747,8 @@ class LightingPage:
         self._smooth_toggle.pack(side="right")
         make_label(self.smooth_box, ui, "Smooth blend", "tiny", theme.TEXT_3, theme.SURFACE).pack(
             side="right", padx=(0, px(8)))
-        self.colors = ColorEditor(editor, ui, editor_w, self._on_colors, root=self.frame.winfo_toplevel())
+        self.colors = ColorEditor(editor, ui, editor_w, self._on_colors, recents=cfg.recent_colors,
+                                  on_recents=lambda: self.ctl.lighting_changed("recents"))
         self.colors.pack(anchor="w")
         shdr = tk.Frame(editor, bg=theme.SURFACE)
         shdr.pack(fill="x", pady=(px(12), 0))
@@ -688,8 +779,13 @@ class LightingPage:
                                 variant="secondary", width=actions_live_width, height=40)
         self.apply_btn.pack(side="left")
         self.save_btn = Button(actions, ui, "Save to mouse", lambda: self.ctl.lighting_apply(save=True),
-                               variant="primary", width=right_width - actions_live_width - gap_b, height=40)
+                               variant="primary", width=right_width - actions_live_width - gap_b, height=40,
+                               icon=icons.chip_glyph)
         self.save_btn.pack(side="left", padx=(px(gap_b), 0))
+        # Why a button is (not) available; the controller keeps these current (set_actions).
+        self._tips = {"apply": "", "save": ""}
+        Tooltip(self.apply_btn, ui, lambda: self._tips["apply"])
+        Tooltip(self.save_btn, ui, lambda: self._tips["save"])
         self.frame.grid_rowconfigure(1, weight=0)
         self.load_active()
 
@@ -778,9 +874,11 @@ class LightingPage:
             self.bri_slider.set_value(brightness)
             self.bri_label.configure(text=f"{brightness}%")
 
-    def set_busy(self, busy: bool) -> None:
-        self.apply_btn.set_enabled(not busy)
-        self.save_btn.set_enabled(not busy)
+    def set_actions(self, apply_enabled: bool, save_enabled: bool, apply_tip: str = "", save_tip: str = "") -> None:
+        """Enable Apply live / Save to mouse only when they would change something."""
+        self.apply_btn.set_enabled(apply_enabled)
+        self.save_btn.set_enabled(save_enabled)
+        self._tips["apply"], self._tips["save"] = apply_tip, save_tip
 
     # ---- events ----------------------------------------------------------------------
     def _on_enabled(self) -> None:
@@ -888,6 +986,8 @@ class LightingPage:
         self._anim = None
         if not self._visible:
             return
+        if not self.frame.winfo_viewable():
+            return      # window minimized or hidden: pause; show() resumes it (the app calls it on <Map>)
         p = self.preset
         if self.enabled_var.get():
             bri = self.cfg.brightness / 100.0

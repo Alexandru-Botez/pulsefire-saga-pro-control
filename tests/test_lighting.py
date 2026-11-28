@@ -137,6 +137,20 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(len(back.presets), len(cfg.presets))
         self.assertFalse(os.path.exists(self.path + ".tmp"))
 
+    def test_recent_colors_are_kept_and_cleaned(self):
+        cfg = L.load_config()
+        cfg.recent_colors = ["#00ffaa", "#123456"]
+        self.assertIsNone(L.save_config(cfg))
+        self.assertEqual(L.load_config().recent_colors, ["#00FFAA", "#123456"])
+        with open(self.path, encoding="utf-8") as f:
+            data = json.load(f)
+        data["recent_colors"] = ["#00FFAA", "nope", "#00ffaa", 7, "#ABCDEF"] + ["#0000%02X" % i for i in range(10)]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        recents = L.load_config().recent_colors
+        self.assertEqual(recents[:2], ["#00FFAA", "#ABCDEF"])
+        self.assertEqual(len(recents), 8)
+
     def test_corrupt_file_gives_defaults(self):
         os.makedirs(os.path.dirname(self.path))
         with open(self.path, "w", encoding="utf-8") as f:

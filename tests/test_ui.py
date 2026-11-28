@@ -4,6 +4,7 @@ settings in a temporary folder). Any exception inside a Tk callback fails the te
 import copy
 import os
 import tempfile
+import threading
 import time
 import tkinter as tk
 import traceback
@@ -11,11 +12,13 @@ import unittest
 from unittest import mock
 
 import app as A
+import color_picker
+import theme
 from hid_win32 import DetectedDevice, DeviceNotFoundError, LightingState
 from lighting import QUICK_COLORS, LightingConfig
 from lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from protocol import DpiStage, DpiTable, BatteryInfo, ChargeStatus, LIGHT_MODE_FRAMES, LIVE_SLOT, SAVED_SLOT
-from widgets import Ui
+from widgets import Button, Tooltip, Ui
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -125,7 +128,15 @@ class LightingPageTests(unittest.TestCase):
     def swatch(self, kind: str, index: int):
         ce = self.page.colors
         _, _, x, d = next(t for t in ce._swatch_layout() if t[0] == kind and t[1] == index)
-        return x + d / 2, self.ui.px(17)
+        return x + d / 2, self.ui.px(ce.ROW_Y)
+
+    def open_picker(self, kind: str = "well", index: int = 0) -> color_picker.ColorPopover:
+        click(self.page.colors, *self.swatch(kind, index))
+        pump(self.root, 0.1)
+        pop = color_picker.current_popover()
+        self.assertIsNotNone(pop, "the color picker did not open")
+        self.addCleanup(lambda: pop.close(keep=True))
+        return pop
 
     def test_clicking_a_quick_color_sets_it(self):
         # Regression: this click closed the app (ColorEditor overwrote Tk's _root).
@@ -204,6 +215,165 @@ class LightingPageTests(unittest.TestCase):
             pump(self.root)
         self.assertEqual(self.ctl.applied, [False, True])
 
+    def test_disabled_buttons_ignore_clicks_and_explain_why(self):
+        self.page.set_actions(False, True, "Nothing to apply", "Store it")
+        for btn in (self.page.apply_btn, self.page.save_btn):
+            click(btn, btn.winfo_width() / 2, btn.winfo_height() / 2)
+            pump(self.root)
+        self.assertEqual(self.ctl.applied, [True])
+        self.assertFalse(self.page.apply_btn.enabled)
+        self.assertEqual(self.page._tips["apply"], "Nothing to apply")
+
+    # ---- color picker ----------------------------------------------------------------
+    def test_color_well_opens_the_picker_and_follows_the_drag(self):
+        self.select("Crimson")
+        before = self.cfg.active.colors[0]
+        pop = self.open_picker()
+        self.assertEqual(pop.color, before.upper())
+        # drag across the shade square: the effect follows at once
+        w, h = pop.sv.winfo_width(), pop.sv.winfo_height()
+        ev(pop.sv, "<ButtonPress-1>", w * 0.9, h * 0.1)
+        ev(pop.sv, "<B1-Motion>", w * 0.5, h * 0.5, state=0x100)
+        pump(self.root)
+        mid = self.cfg.active.colors[0]
+        self.assertNotEqual(mid.upper(), before.upper())
+        ev(pop.sv, "<ButtonRelease-1>", w * 0.5, h * 0.5)
+        # the hue bar changes the hue, the hex field follows
+        hw, hh = pop.hue.winfo_width(), pop.hue.winfo_height()
+        ev(pop.hue, "<ButtonPress-1>", hw * 0.6, hh / 2)
+        ev(pop.hue, "<ButtonRelease-1>", hw * 0.6, hh / 2)
+        pump(self.root)
+        self.assertEqual(pop.hex_var.get(), pop.color)
+        self.assertEqual(self.cfg.active.colors[0].upper(), pop.color)
+        pop.close(keep=True)                                  # Done / Enter / a click outside
+        pump(self.root)
+        self.assertIsNone(color_picker.current_popover())
+        self.assertEqual(self.cfg.recent_colors[0], self.cfg.active.colors[0].upper())
+        self.assertIn("recents", self.ctl.changes)
+
+    def test_escape_puts_the_original_color_back(self):
+        self.select("Crimson")
+        before = self.cfg.active.colors[0]
+        pop = self.open_picker()
+        pop.set_color("#00FF00")
+        pump(self.root)
+        self.assertEqual(self.cfg.active.colors[0].upper(), "#00FF00")
+        pop.close(keep=False)                                 # Esc
+        pump(self.root)
+        self.assertEqual(self.cfg.active.colors[0].upper(), before.upper())
+        self.assertEqual(self.cfg.recent_colors, [])
+
+    def test_hex_field_and_recent_colors(self):
+        self.select("Crimson")
+        pop = self.open_picker("custom")                      # the rainbow "+" opens it too
+        pop.hex_var.set("3bb")                                # short form, no '#'
+        pop._commit_entry()
+        pump(self.root)
+        self.assertEqual(self.cfg.active.colors[0].upper(), "#33BBBB")
+        pop.hex_var.set("not a color")
+        pop._commit_entry()
+        self.assertEqual(pop.hex_var.get(), "#33BBBB")       # put back
+        pop.close(keep=True)
+        pump(self.root)
+        pop = self.open_picker()
+        self.assertEqual(pop.recents[0], "#33BBBB")
+        click(pop.dots, 2, 2)                                 # first recent color
+        pump(self.root)
+        self.assertEqual(pop.color, "#33BBBB")
+
+    def test_a_click_outside_closes_the_picker(self):
+        self.select("Crimson")
+        pop = self.open_picker()
+        pop.set_color("#123456")
+        x0, y0 = pop.top.winfo_rootx(), pop.top.winfo_rooty()
+        pop.top.event_generate("<ButtonPress-1>", x=-20, y=-20, rootx=x0 - 20, rooty=y0 - 20)
+        pump(self.root)
+        self.assertIsNone(color_picker.current_popover())
+        self.assertEqual(self.cfg.active.colors[0].upper(), "#123456")
+
+    def test_picker_opens_on_the_monitor_of_the_window(self):
+        self.select("Crimson")
+        pop = self.open_picker()
+        w, h = pop.top.winfo_reqwidth(), pop.top.winfo_reqheight()
+        second = (1920, 0, 3840, 1040)                     # a monitor right of the main one
+        with mock.patch.object(color_picker, "work_area", lambda x, y, fallback: second):
+            pop._place((3700, 300, 3800, 330))             # a well near its right edge
+            pop.top.update_idletasks()
+            x, y = pop.top.winfo_x(), pop.top.winfo_y()
+            self.assertTrue(1920 <= x <= 3840 - w, x)       # stays on that monitor
+            self.assertGreater(y, 330)                     # below the well
+            pop._place((2000, 1000, 2100, 1030))           # no room below: opens above
+            pop.top.update_idletasks()
+            self.assertLessEqual(pop.top.winfo_y() + h, 1000)
+
+    def test_color_row_fits_the_editor(self):
+        ce = self.page.colors
+        for effect in ("solid", "alternating"):
+            self.select("Crimson")
+            self.page._on_effect(effect)
+            pump(self.root)
+            kind, _, x, w = ce._swatch_layout()[-1]
+            self.assertEqual(kind, "custom")
+            self.assertLessEqual(x + w, ce.winfo_reqwidth(), effect)
+
+    def test_two_colors_and_gradient_stops_open_the_picker(self):
+        self.select("Crimson")
+        self.page._on_effect("alternating")
+        pump(self.root)
+        click(self.page.colors, *self.swatch("well", 1))      # selects color 2
+        pump(self.root)
+        pop = self.open_picker("well", 1)
+        pop.set_color("#0000FF")
+        pop.close(keep=True)
+        pump(self.root)
+        self.assertEqual(self.cfg.active.colors[1].upper(), "#0000FF")
+        self.select("Sunset wave")
+        ce = self.page.colors
+        x0, y0, x1, y1 = ce._bar()
+        first = sorted(range(len(self.cfg.active.stops)), key=lambda i: self.cfg.active.stops[i][0])[0]
+        click(ce, ce._stop_x(self.cfg.active.stops[first][0]), (y0 + y1) / 2)
+        pump(self.root, 0.1)
+        pop = color_picker.current_popover()
+        self.assertIsNotNone(pop)
+        pop.set_color("#FFFFFF")
+        pop.close(keep=True)
+        pump(self.root)
+        self.assertEqual(self.cfg.active.stops[first][1].upper(), "#FFFFFF")
+
+    def test_color_picker_helpers(self):
+        self.assertEqual(color_picker.normalize_hex(" #e31837 "), "#E31837")
+        self.assertEqual(color_picker.normalize_hex("f00"), "#FF0000")
+        self.assertIsNone(color_picker.normalize_hex("#12345"))
+        self.assertIsNone(color_picker.normalize_hex("#GGGGGG"))
+        recents = ["#111111", "#222222"]
+        color_picker.add_recent(recents, "#222222")
+        self.assertEqual(recents, ["#222222", "#111111"])
+        for i in range(20):
+            color_picker.add_recent(recents, f"#0000{i:02X}")
+        self.assertEqual(len(recents), color_picker.MAX_RECENT)
+
+    def test_tooltip_shows_and_hides(self):
+        btn = self.page.save_btn
+        tip = Tooltip(btn, self.ui, lambda: "Stored in the mouse")
+        tip.show()
+        pump(self.root)
+        self.assertIsNotNone(tip._tip)
+        tip.hide()
+        self.assertIsNone(tip._tip)
+        empty = Tooltip(btn, self.ui, lambda: "")
+        empty.show()
+        self.assertIsNone(empty._tip)
+
+    def test_save_button_has_the_chip_icon(self):
+        btn = self.page.save_btn
+        self.assertIsNotNone(btn._icon_item)
+        icon_x = btn.coords(btn._icon_item)[0]
+        text_x = btn.coords(btn._txt)[0]
+        self.assertLess(icon_x, text_x)                       # icon first, then the text
+        self.assertGreater(icon_x, 0)
+        btn.set_enabled(False)
+        btn.set_enabled(True)
+
     def test_new_preset_is_added_selected_and_renamed(self):
         self.select("Crimson")
         n = len(self.cfg.presets)
@@ -228,65 +398,81 @@ class LightingPageTests(unittest.TestCase):
 # --------------------------------------------------------------------------- whole app, fake mouse
 
 class FakeMouse:
-    """Stands in for SagaProDevice: answers like a wired Saga Pro and records every write."""
+    """Stands in for SagaProDevice: answers like a Saga Pro (wired, or through the 2.4 GHz
+    dongle) and records every call and every write."""
 
-    def __init__(self, connected: bool = True) -> None:
+    def __init__(self, connected: bool = True, wireless: bool = False) -> None:
         self.connected = connected
+        self.wireless = wireless
+        self.link = True              # link_state(): True awake, False asleep, None = the dongle does not answer
+        self.link_script = []         # answers given first, one per call
         self.writes = []
+        self.calls = []
+        self.lock = threading.Lock()
         self.table = DpiTable(1000, 1, [DpiStage(400, (255, 0, 0)), DpiStage(800, (0, 0, 255)),
                                         DpiStage(1600, (255, 255, 0)), DpiStage(3200, (0, 255, 0)),
                                         DpiStage(6400, (255, 255, 255), enabled=False)])
 
-    def _check(self) -> None:
+    def _check(self, name: str) -> None:
+        with self.lock:
+            self.calls.append(name)
         if not self.connected:
             raise DeviceNotFoundError("no mouse (test)")
 
     def ensure_connected(self) -> DetectedDevice:
-        self._check()
-        return DetectedDevice("test", 0x03F0, 0x04BF, "Pulsefire Saga Pro", 0xFF13, 64, 64)
+        self._check("ensure_connected")
+        pid = 0x06BF if self.wireless else 0x04BF
+        return DetectedDevice("test", 0x03F0, pid, "Pulsefire Saga Pro", 0xFF13, 64, 64)
+
+    def link_state(self):
+        self._check("link_state")
+        return self.link_script.pop(0) if self.link_script else self.link
 
     def is_awake(self) -> bool:
-        self._check()
-        return True
+        return self.link_state() is True
 
     def read_battery(self) -> BatteryInfo:
-        self._check()
+        self._check("read_battery")
         return BatteryInfo(level=76, charge=ChargeStatus.NOT_CHARGING, temperature_c=25, voltage_mv=3900)
 
     def read_dpi_table(self, slot: int = LIVE_SLOT) -> DpiTable:
-        self._check()
+        self._check("read_dpi_table")
         return copy.deepcopy(self.table)
 
     def write_dpi_table(self, table: DpiTable, save_to_onboard: bool = True) -> DpiTable:
-        self._check()
+        self._check("write_dpi_table")
         self.writes.append(("dpi", save_to_onboard))
         self.table = copy.deepcopy(table)
         return copy.deepcopy(table)
 
     def read_lighting(self, slot: int = LIVE_SLOT) -> LightingState:
-        self._check()
+        self._check("read_lighting")
         return LightingState(mode=LIGHT_MODE_FRAMES, speed=50, brightness=100)
 
     def upload_frames(self, frames, speed, slot=LIVE_SLOT, progress=None) -> None:
-        self._check()
+        self._check("upload_frames")
         for i in range(len(frames)):
             if progress is not None:
                 progress((i + 1) / len(frames))
         self.writes.append(("frames", slot, len(frames), speed))
 
     def write_brightness(self, percent: int, slot: int = LIVE_SLOT) -> None:
-        self._check()
+        self._check("write_brightness")
         self.writes.append(("brightness", slot, percent))
 
     def lights_off(self, slot: int = LIVE_SLOT) -> None:
-        self._check()
+        self._check("lights_off")
         self.writes.append(("off", slot))
 
     def send_live_color(self, color) -> None:
-        self._check()
+        self._check("send_live_color")
 
     def close(self) -> None:
         pass
+
+    def calls_since(self, mark: int):
+        with self.lock:
+            return self.calls[mark:]
 
 
 @unittest.skipUnless(HAVE_TK, "Tk is not available")
@@ -313,6 +499,15 @@ class AppTests(unittest.TestCase):
 
     def status(self, app: A.SagaProApp) -> str:
         return app.status_text.cget("text")
+
+    def status_is_error(self, app: A.SagaProApp) -> bool:
+        return app.status_text.cget("fg") == theme.DANGER
+
+    def wait_idle(self, app: A.SagaProApp, seconds: float = 5) -> None:
+        """Until no refresh, write or lighting job is running."""
+        self.assertTrue(pump(app.root, seconds, until=lambda: not (app._refresh_inflight or app._dpi_writing
+                                                                    or app._light_writing or app._light_busy)))
+        pump(app.root, 0.05)
 
     def test_connected_mouse_fills_the_dashboard(self):
         app = self.start(FakeMouse())
@@ -355,6 +550,175 @@ class AppTests(unittest.TestCase):
         app.page_var.set(A.PAGE_LIGHTING)
         app._on_page_change(A.PAGE_LIGHTING)
         pump(app.root, 0.2)
+
+    # ---- Apply live / Save to mouse only when they would change something ----------------
+    def test_dpi_buttons_follow_the_changes(self):
+        app = self.start(FakeMouse())
+        self.assertFalse(app.apply_live_btn.enabled)        # the window shows what the mouse uses
+        self.assertTrue(app.save_btn.enabled)               # nothing saved by the app yet: unknown
+        app.stage_rows[0].set_dpi(1200)
+        pump(app.root)
+        self.assertTrue(app.apply_live_btn.enabled)
+        self.assertEqual(app._tips["dpi_apply"], A.TIPS["dpi_apply"])
+        app.stage_rows[0].set_dpi(400)                       # back to what the mouse has
+        pump(app.root)
+        self.assertFalse(app.apply_live_btn.enabled)
+        self.assertEqual(app._tips["dpi_apply"], A.TIPS["dpi_apply_same"])
+
+        app.stage_rows[0].set_dpi(1200)
+        app.apply_settings_async(save_onboard=False)
+        self.assertFalse(app.apply_live_btn.enabled)        # while writing
+        self.wait_idle(app)
+        self.assertFalse(app.apply_live_btn.enabled)
+        self.assertTrue(app.save_btn.enabled)
+        app.apply_settings_async(save_onboard=True)
+        self.wait_idle(app)
+        self.assertFalse(app.apply_live_btn.enabled)
+        self.assertFalse(app.save_btn.enabled)
+        self.assertEqual(app._tips["dpi_save"], A.TIPS["dpi_save_same"])
+        # the saved table is remembered for the next start
+        self.assertTrue(A.MouseMemory().matches("dpi_saved", A.table_fingerprint(self.mouse.table)))
+
+        app.polling_var.set(4000)
+        app.dpi_ui_changed()
+        pump(app.root)
+        self.assertTrue(app.apply_live_btn.enabled and app.save_btn.enabled)
+
+    def test_buttons_are_disabled_without_a_mouse(self):
+        app = self.start(FakeMouse(connected=False))
+        self.assertFalse(app.apply_live_btn.enabled or app.save_btn.enabled)
+        self.assertFalse(app.lighting_page.apply_btn.enabled or app.lighting_page.save_btn.enabled)
+        self.assertEqual(app._tips["dpi_save"], "Connect the mouse first.")
+
+    def test_silent_refresh_shows_a_stage_switched_on_the_mouse(self):
+        app = self.start(FakeMouse())
+        self.mouse.table.active_stage = 3                   # DPI button pressed on the mouse
+        app.refresh_async(silent=True)
+        self.wait_idle(app)
+        self.assertEqual(app.active_stage_var.get(), 3)
+        self.assertFalse(app.apply_live_btn.enabled)
+        # ...but never over edits that are not applied yet
+        app.stage_rows[0].set_dpi(1500)
+        self.mouse.table.active_stage = 0
+        app.refresh_async(silent=True)
+        self.wait_idle(app)
+        self.assertEqual(app.stage_rows[0].dpi, 1500)
+        self.assertEqual(app.active_stage_var.get(), 3)
+
+    def test_lighting_buttons_follow_the_changes(self):
+        app = self.start(FakeMouse())
+        page = app.lighting_page
+        self.assertTrue(page.apply_btn.enabled)              # what the mouse plays is not known yet
+        app.lighting_apply(save=False)
+        self.wait_idle(app)
+        self.assertFalse(page.apply_btn.enabled)
+        self.assertTrue(page.save_btn.enabled)
+        app.lighting_apply(save=True)
+        self.wait_idle(app)
+        self.assertFalse(page.apply_btn.enabled or page.save_btn.enabled)
+        self.assertEqual(page._tips["save"], A.TIPS["light_save_same"])
+        # brightness is written live while dragging: Apply stays off, Save comes back
+        app.light_cfg.brightness = 40
+        app.lighting_changed("brightness_final")
+        self.wait_idle(app)
+        self.assertFalse(page.apply_btn.enabled)
+        self.assertTrue(page.save_btn.enabled)
+        # another effect: both again
+        page._on_effect("breathing" if app.light_cfg.active.effect != "breathing" else "wave")
+        pump(app.root)
+        self.assertTrue(page.apply_btn.enabled and page.save_btn.enabled)
+
+    def test_lighting_effect_is_recognized_after_a_restart(self):
+        app = self.start(FakeMouse())
+        app.lighting_apply(save=True)
+        self.wait_idle(app)
+        app.light_cfg.brightness = 100                      # what FakeMouse.read_lighting reports
+        live = A.lighting_target(app.light_cfg)
+        app._set_light_live(None)
+        app._reconcile_light_live(LightingState(mode=LIGHT_MODE_FRAMES, speed=live["speed"], brightness=100))
+        self.assertEqual(A.lighting_key(app._light_live), A.lighting_key(live))
+        app._reconcile_light_live(LightingState(mode=0, speed=0, brightness=0))
+        self.assertEqual(app._light_live, {"on": False})
+
+    # ---- 2.4 GHz link events, and no error when the dongle does not answer -----------------
+    def test_link_lost_shows_asleep_without_asking_the_mouse(self):
+        with mock.patch.object(A, "LINK_LOST_GRACE_MS", 60), mock.patch.object(A, "LINK_BACK_DELAY_MS", 30):
+            app = self.start(FakeMouse(wireless=True))
+            self.assertFalse(app.asleep)
+            mark = len(self.mouse.calls)
+            threading.Thread(target=app._on_link_event, args=(False,)).start()    # from the watcher thread
+            self.assertTrue(pump(app.root, 2, until=lambda: app.asleep))
+            self.assertEqual(self.mouse.calls_since(mark), [])                    # nothing sent to the mouse
+            self.assertTrue(app.conn_label.endswith("(Asleep)"))
+            self.assertFalse(app.save_btn.enabled)
+            self.assertIn("asleep", app._tips["dpi_save"])
+            app.tray.update.assert_called_with(None, False, True, mock.ANY)       # tray shows zZ
+            app._on_link_event(True)
+            self.assertTrue(pump(app.root, 2, until=lambda: not app.asleep))
+            self.assertIn("read_battery", self.mouse.calls_since(mark))
+            self.assertFalse(self.status_is_error(app))
+
+    def test_a_short_link_drop_changes_nothing(self):
+        with mock.patch.object(A, "LINK_LOST_GRACE_MS", 300), mock.patch.object(A, "LINK_BACK_DELAY_MS", 20):
+            app = self.start(FakeMouse(wireless=True))
+            app._link_changed(False)
+            pump(app.root, 0.1)
+            app._link_changed(True)                         # back within the grace time (re-sync)
+            pump(app.root, 0.5)
+            self.wait_idle(app)
+            self.assertFalse(app.asleep)
+
+    def test_no_reply_is_retried_quietly(self):
+        with mock.patch.object(A, "NO_REPLY_RETRY_MS", 30):
+            app = self.start(FakeMouse(wireless=True))
+            self.mouse.link_script = [None, None]            # re-syncing for two tries
+            mark = len(self.mouse.calls)
+            app.refresh_async(silent=True)
+            self.assertTrue(pump(app.root, 3, until=lambda: self.mouse.calls_since(mark).count("link_state") >= 3
+                                 and not app._refresh_inflight))
+            self.wait_idle(app)
+            self.assertFalse(self.status_is_error(app), self.status(app))
+            self.assertNotIn("No reply", self.status(app))
+            self.assertFalse(app.asleep)
+            self.assertEqual(app._no_reply_count, 0)
+
+    def test_a_mouse_that_never_answers_shows_as_asleep_not_as_an_error(self):
+        with mock.patch.object(A, "NO_REPLY_RETRY_MS", 20):
+            app = self.start(FakeMouse(wireless=True))
+            self.mouse.link = None
+            app.refresh_async(silent=False)
+            self.assertTrue(pump(app.root, 3, until=lambda: app.asleep), self.status(app))
+            self.assertFalse(self.status_is_error(app), self.status(app))
+            self.assertIn("not answering", self.status(app))
+
+    def test_asleep_mouse_is_only_asked_whether_it_is_awake(self):
+        # The dongle answers that question itself; battery or settings reads would wake the mouse.
+        app = self.start(FakeMouse(wireless=True))
+        self.mouse.link = False
+        mark = len(self.mouse.calls)
+        for _ in range(3):
+            app.refresh_async(silent=True)
+            self.wait_idle(app)
+        self.assertTrue(app.asleep)
+        self.assertEqual(set(self.mouse.calls_since(mark)), {"ensure_connected", "link_state"})
+
+    def test_stage_color_uses_the_dark_picker(self):
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        pump(app.root, 0.2)
+        row = app.stage_rows[2]
+        row._pick_color()
+        pump(app.root, 0.1)
+        pop = color_picker.current_popover()
+        self.assertIsNotNone(pop)
+        pop.set_color("#00FFAA")
+        pump(app.root)
+        self.assertEqual(row.color, (0, 255, 170))
+        self.assertTrue(app.apply_live_btn.enabled)
+        pop.close(keep=True)
+        pump(app.root)
+        self.assertEqual(app.light_cfg.recent_colors[0], "#00FFAA")
+        app.hide_window()
 
     def test_settings_go_to_the_temporary_folder(self):
         app = self.start(FakeMouse())

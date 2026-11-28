@@ -33,6 +33,7 @@ from protocol import (
     encode_live_color,
     encode_live_setup,
     is_ack_for,
+    is_dpi_stage_event,
     is_frame_reply,
     is_light_mode_reply,
     is_light_write_ack,
@@ -42,6 +43,7 @@ from protocol import (
     parse_connection,
     parse_dpi_table,
     parse_light_mode,
+    parse_link_event,
 )
 
 hid = ctypes.WinDLL("hid", use_last_error=True)
@@ -145,6 +147,12 @@ kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL,
 kernel32.CreateEventW.restype = ctypes.c_void_p
 kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, wintypes.DWORD]
 kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD]
+kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+kernel32.SetEvent.argtypes = [ctypes.c_void_p]
+kernel32.SetEvent.restype = wintypes.BOOL
+kernel32.ResetEvent.argtypes = [ctypes.c_void_p]
+kernel32.ResetEvent.restype = wintypes.BOOL
 
 hid.HidD_GetHidGuid.argtypes = [ctypes.POINTER(GUID)]
 hid.HidD_GetAttributes.argtypes = [ctypes.c_void_p, ctypes.POINTER(HIDD_ATTRIBUTES)]
@@ -428,8 +436,11 @@ class SagaProDevice:
                     return
             raise NoReplyError(f"No ACK for command {cmd[0]:02X} {cmd[1]:02X}")
 
-    def is_awake(self) -> bool:
-        """Returns True if wired or wireless mouse is awake, False if wireless mouse is asleep."""
+    def link_state(self) -> Optional[bool]:
+        """True: the mouse can be talked to (wired, or the dongle reports it connected).
+        False: the dongle reports it asleep. None: the dongle did not answer, which happens
+        while its radio link re-syncs (about 1.6 s): try again shortly instead of failing.
+        The dongle answers this itself, so asking never wakes a sleeping mouse."""
         with self._lock:
             info = self.ensure_connected()
             if info.is_wired:
@@ -438,7 +449,10 @@ class SagaProDevice:
                 rep = self._query(Command.CONNECTION_READ, timeout_s=0.35)
                 return parse_connection(rep)
             except NoReplyError:
-                return True
+                return None
+
+    def is_awake(self) -> bool:
+        return self.link_state() is True
 
     def read_battery(self) -> BatteryInfo:
         """Read current battery percentage, charging state, voltage, and temperature."""
@@ -577,3 +591,103 @@ class SagaProDevice:
                 self.ensure_connected()
             self._write(encode_live_setup())
             self._write(encode_live_color(color))
+
+
+# --------------------------------------------------------------------------- link events
+
+class LinkWatcher:
+    """
+    Waits for the reports the 2.4 GHz dongle sends on its own: link lost / back (fb 0a 00/01)
+    and DPI stage switched on the mouse (fb 08).
+
+    It reads through a second handle to the vendor interface: Windows gives every open handle
+    its own copy of each input report, so nothing the main handle does (it flushes its queue
+    before each command) can hide them. The thread sleeps in WaitForMultipleObjects until a
+    report arrives or it is stopped: no CPU, no polling and no USB traffic of its own.
+    Callbacks run on the watcher thread.
+    """
+
+    def __init__(self, on_link: Callable[[bool], None], on_dpi_stage: Optional[Callable[[], None]] = None) -> None:
+        self._on_link = on_link
+        self._on_dpi_stage = on_dpi_stage
+        self._lock = threading.Lock()
+        self._path: Optional[str] = None
+        self._thread: Optional[threading.Thread] = None
+        self._stop_event: Optional[int] = None
+
+    @property
+    def active(self) -> bool:
+        t = self._thread
+        return t is not None and t.is_alive()
+
+    def watch(self, path: Optional[str], report_size: int = REPORT_SIZE) -> bool:
+        """Watch the interface at `path` (None stops). Returns True while watching.
+        Calling it again with the same path is free, and restarts a watcher whose device went away."""
+        with self._lock:
+            if path == self._path and (path is None or self.active):
+                return path is not None
+            self._stop_locked()
+            if path is None:
+                return False
+            h = kernel32.CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING,
+                                     FILE_FLAG_OVERLAPPED, None)
+            if h == INVALID_HANDLE_VALUE or not h:
+                return False
+            stop = kernel32.CreateEventW(None, True, False, None)
+            if not stop:
+                kernel32.CloseHandle(h)
+                return False
+            self._path, self._stop_event = path, stop
+            self._thread = threading.Thread(target=self._run, args=(h, stop, max(report_size, REPORT_SIZE)),
+                                            name="link-watcher", daemon=True)
+            self._thread.start()
+            return True
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+    def _stop_locked(self) -> None:
+        t, stop = self._thread, self._stop_event
+        self._thread, self._stop_event, self._path = None, None, None
+        if stop is None:
+            return
+        kernel32.SetEvent(stop)
+        if t is not None and t is not threading.current_thread():
+            t.join(1.0)
+            if t.is_alive():
+                return          # still unwinding: leave the event to it rather than close it under it
+        kernel32.CloseHandle(stop)
+
+    def _run(self, h: int, stop: int, size: int) -> None:
+        buf = ctypes.create_string_buffer(size)
+        ov = OVERLAPPED()
+        ov.hEvent = kernel32.CreateEventW(None, True, False, None)
+        handles = (wintypes.HANDLE * 2)(ov.hEvent, stop)
+        try:
+            while True:
+                kernel32.ResetEvent(ov.hEvent)
+                n = wintypes.DWORD(0)
+                if not kernel32.ReadFile(h, buf, size, ctypes.byref(n), ctypes.byref(ov)):
+                    if ctypes.get_last_error() != ERROR_IO_PENDING:
+                        return                                   # device gone
+                    if kernel32.WaitForMultipleObjects(2, handles, False, 0xFFFFFFFF) != WAIT_OBJECT_0:
+                        kernel32.CancelIoEx(h, ctypes.byref(ov))
+                        kernel32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), True)
+                        return                                   # stopped
+                    if not kernel32.GetOverlappedResult(h, ctypes.byref(ov), ctypes.byref(n), False):
+                        return
+                self._dispatch(bytes(buf.raw[: n.value]))
+        finally:
+            kernel32.CloseHandle(ov.hEvent)
+            kernel32.CloseHandle(h)
+
+    def _dispatch(self, report: bytes) -> None:
+        try:
+            up = parse_link_event(report)
+            if up is not None:
+                self._on_link(up)
+            elif self._on_dpi_stage is not None and is_dpi_stage_event(report):
+                self._on_dpi_stage()
+        except Exception:
+            pass               # a callback bug must not end the watcher

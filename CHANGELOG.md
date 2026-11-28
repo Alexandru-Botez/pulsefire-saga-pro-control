@@ -6,6 +6,24 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-28
+
+### Added
+- **New color picker**: a dark panel inside the app (shade square, hue bar, hex code, recent colors) replaces the white Windows dialog. On the Lighting page it opens from the color box (color, hex code and pencil) or from the rainbow **+** button; it is also used for the DPI stage colors. Changes show on the preview and on the mouse while you drag; **Esc** puts the old color back, **Enter**, **Done** or a click outside keeps the new one.
+- **Apply live** and **Save to mouse** look disabled when they would change nothing, on both pages, with a tooltip saying why. The app remembers what it last sent and saved, also after a restart.
+- **Chip icon on Save to mouse**: saved settings stay in the mouse's own memory, with the app closed and after the mouse is switched off.
+- The app listens to the 2.4 GHz dongle: the mouse shows as *Asleep* as soon as it falls asleep, and everything is read again the moment it wakes up, without extra requests to the mouse.
+- Pressing the DPI button on the mouse updates the window.
+- **Performance tests**, run on GitHub for every push and shown as a table in each run's summary: start-up time, memory, leaks, drawing speed, CPU in the tray and while minimized, threads, and how often the app talks to the mouse (battery).
+
+### Changed
+- The lighting animation and the live preview on the mouse pause while the window is minimized or hidden, so they use no CPU and send nothing to the mouse.
+- The app's background threads only wake up when there is work, never on a timer.
+
+### Fixed
+- "No reply for command 50 02" in the status bar: when the wireless link drops for a moment, the app now asks again quietly and, if the mouse still does not answer, shows it as asleep instead of an error.
+- Colors picked with the new picker no longer pile up in memory (the image cache has a limit).
+
 ## [1.0.0] - 2026-11-28
 
 First numbered release.
@@ -23,5 +41,6 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/tag/v1.0.0

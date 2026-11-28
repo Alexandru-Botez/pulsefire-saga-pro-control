@@ -12,6 +12,8 @@ Features:
 import argparse
 from collections import OrderedDict
 import ctypes
+import functools
+import hashlib
 from ctypes import wintypes
 import os
 import sys
@@ -19,15 +21,17 @@ import threading
 import time
 import traceback
 import tkinter as tk
-from tkinter import colorchooser
 from typing import Callable, List, Optional, Tuple
 import winreg
 
 import icons
 import theme
-from hid_win32 import DeviceNotFoundError, HidError, LightingState, NoReplyError, SagaProDevice
-from lighting import Preset, color_at, config_dir, frames_for, load_config, loop_seconds, save_config
+from color_picker import open_color_popover
+from hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
+from lighting import (LightingConfig, Preset, color_at, config_dir, frames_for, load_config, loop_seconds,
+                      save_config)
 from lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
+from mouse_memory import MouseMemory, fingerprint
 from protocol import (
     BatteryInfo,
     ChargeStatus,
@@ -36,6 +40,7 @@ from protocol import (
     DPI_STEP,
     DpiStage,
     DpiTable,
+    LIGHT_MODE_FRAMES,
     LIGHT_MODE_OFF,
     LIVE_SLOT,
     MAX_STAGES,
@@ -60,7 +65,9 @@ from widgets import (
     StatTile,
     StatusChip,
     Toggle,
+    Tooltip,
     Ui,
+    cancel_after,
     make_label,
 )
 
@@ -72,6 +79,12 @@ POLL_INTERVAL_MS = 30000  # 30s battery & connection refresh
 # After the cable or the dongle is plugged in or out, re-read the mouse after each of
 # these delays until one read succeeds: switching to 2.4 GHz takes the mouse a moment.
 LINK_RETRY_DELAYS_MS = (600, 1500, 3000, 6000)
+# The 2.4 GHz dongle reports when its radio link drops and comes back (see LinkWatcher).
+LINK_LOST_GRACE_MS = 2500    # a re-sync takes ~1.6 s: show Asleep only when the link stays down longer
+LINK_BACK_DELAY_MS = 400     # after the link is back, let it settle before reading the mouse
+DPI_EVENT_DELAY_MS = 150     # after the DPI button on the mouse, re-read the stages
+NO_REPLY_RETRY_MS = 2000     # no answer (usually a re-sync): ask again this much later...
+NO_REPLY_RETRIES = 3         # ...this many times before showing the mouse as out of reach
 LIVE_PREVIEW_FPS = 15        # live colors streamed while the Lighting page is open
 LIGHT_SAVE_DELAY_MS = 500    # lighting.json is written this long after the last change
 ERROR_LOG_NAME = "error.log"   # in %APPDATA%\PulsefireSagaProControl, next to lighting.json
@@ -96,6 +109,55 @@ WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
 DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
 DEFAULT_COLORS = ((255, 0, 0), (0, 0, 255), (255, 255, 0), (0, 255, 0), (255, 255, 255))
+
+# Tooltips of Apply live / Save to mouse
+TIPS = {
+    "dpi_apply": "Send these settings to the mouse now. They last until it is switched off; "
+                 "Save to mouse keeps them.",
+    "dpi_apply_same": "Nothing to apply: the mouse already uses these settings.",
+    "dpi_save": "Store these settings in the mouse's own memory: they stay after it is switched off, "
+                "on any computer, even with this app closed.",
+    "dpi_save_same": "Already saved in the mouse's own memory.",
+    "light_apply": "Play this on the mouse now. It lasts until the mouse is switched off; "
+                   "Save to mouse keeps it.",
+    "light_apply_same": "Nothing to apply: the mouse already plays this.",
+    "light_save": "Store this in the mouse's own memory: it stays after the mouse is switched off, "
+                  "even with this app closed.",
+    "light_save_same": "Already saved in the mouse's own memory.",
+}
+
+
+def table_fingerprint(table: DpiTable) -> list:
+    """What a DPI table makes the mouse do, as plain data (compared to enable Apply / Save)."""
+    return [int(table.polling_rate), int(table.active_stage),
+            [[int(s.dpi), [int(c) for c in s.color], bool(s.enabled)] for s in table.stages]]
+
+
+@functools.lru_cache(maxsize=64)
+def _effect_digest(signature: tuple) -> str:
+    effect, stops, speed, smooth, seed = signature
+    frames = frames_for(Preset("", effect, list(stops), speed, smooth, seed))
+    digest = hashlib.sha1(bytes(max(0, min(255, int(v))) for c in frames for v in c))
+    if len(frames) > 1:
+        digest.update(bytes([int(speed) & 0xFF]))       # the speed only matters when it moves
+    return digest.hexdigest()[:16]
+
+
+def lighting_target(cfg: LightingConfig) -> dict:
+    """What Apply live / Save to mouse would put on the mouse for this lighting config."""
+    if not cfg.enabled:
+        return {"on": False}
+    p = cfg.active
+    return {"on": True, "bri": int(cfg.brightness), "speed": int(p.speed), "fx": _effect_digest(p.signature())}
+
+
+def lighting_key(state) -> Optional[str]:
+    """The part of a lighting target the mouse shows (None = unknown)."""
+    if not isinstance(state, dict):
+        return None
+    if not state.get("on"):
+        return "off"
+    return f"{state.get('bri')}:{state.get('fx')}"
 
 
 def is_startup_enabled() -> bool:
@@ -232,15 +294,22 @@ class StageRow:
         self.app.set_active_stage(self.index)
 
     def _pick_color(self) -> None:
-        chosen = colorchooser.askcolor(color=self.hex_color, title=f"Stage {self.index + 1} Indicator Color",
-                                       parent=self.app.root)
-        if chosen and chosen[0]:
-            self.color = tuple(int(round(c)) for c in chosen[0])  # type: ignore[assignment]
+        d = self.dot
+        rx, ry = d.winfo_rootx(), d.winfo_rooty()
+
+        def on_change(color: str, _final: bool) -> None:
+            self.color = hex_to_rgb(color)
             self._refresh_visuals()
+
+        open_color_popover(self.canvas, self.ui, self.hex_color, on_change,
+                           (rx, ry, rx + d.winfo_width(), ry + d.winfo_height()),
+                           title=f"STAGE {self.index + 1} COLOR", recents=self.app.light_cfg.recent_colors,
+                           on_close=lambda _c, _keep: self.app.on_recent_colors_changed())
 
     def _on_slider(self, value: int, _final: bool) -> None:
         self.dpi = value
         self.dpi_text.set(str(value))
+        self.app.dpi_ui_changed()
 
     def _on_field_commit(self) -> None:
         try:
@@ -262,6 +331,7 @@ class StageRow:
         self.dpi = clamp_dpi(value)
         self.dpi_text.set(str(self.dpi))
         self.slider.set_value(self.dpi)
+        self.app.dpi_ui_changed()
 
     def set_active(self, active: bool) -> None:
         if active != self.active:
@@ -290,6 +360,7 @@ class StageRow:
         self.field.set_style(bg, theme.BORDER_STRONG if self.active else theme.BORDER,
                              theme.TEXT if enabled else theme.MUTED)
         self.switch.set_bg(bg)
+        self.app.dpi_ui_changed()
 
     def refresh(self) -> None:
         self._refresh_visuals()
@@ -335,6 +406,27 @@ class SagaProApp:
         # Live preview stream: (preset, clock origin) to play, or None when stopped
         self._stream_src: Optional[Tuple[Preset, float]] = None
         self._stream_wake = threading.Event()
+        # What the app last wrote to the mouse: Apply live / Save to mouse stay disabled while
+        # they would change nothing (mouse_memory.py).
+        self.memory = MouseMemory()
+        self._dpi_writing = False
+        self._ui_loaded_src: Optional[str] = None   # DPI table last loaded into the rows...
+        self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
+        self._light_live = self.memory.get("lighting_live")
+        self._light_seq = 0              # newest lighting upload; the buttons wait for it
+        self._light_writing = False
+        self._actions_job: Optional[str] = None
+        self._actions_ready = False
+        self._tips = {"dpi_apply": "", "dpi_save": ""}
+        # Link events of the 2.4 GHz dongle: Asleep at once, a refresh when it is back
+        self.link_watcher = LinkWatcher(self._on_link_event, self._on_dpi_stage_event)
+        self._conn_base = "2.4 GHz Wireless"          # connection label without "(Asleep)"
+        self._link_up: Optional[bool] = None
+        self._link_lost_job: Optional[str] = None
+        self._link_back_job: Optional[str] = None
+        self._no_reply_count = 0
+        self._no_reply_job: Optional[str] = None
+        self._poll_job: Optional[str] = None
 
         # Enable DPI awareness for sharp text & tray icons
         try:
@@ -349,6 +441,9 @@ class SagaProApp:
         self.root.configure(bg=theme.BG)
         self.root.resizable(False, False)
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
+        # Minimized or restored: the Lighting animation and the live preview only run while seen.
+        self.root.bind("<Map>", self._on_root_map, add="+")
+        self.root.bind("<Unmap>", self._on_root_map, add="+")
         self.root.report_callback_exception = self._on_callback_error
         self.ui = Ui(self.root)
         self._set_window_icon()
@@ -360,19 +455,21 @@ class SagaProApp:
         self.stage_rows: List[StageRow] = []
 
         self._build_ui()
-        threading.Thread(target=self._light_worker_loop, daemon=True).start()
-        threading.Thread(target=self._stream_loop, daemon=True).start()
+        self._actions_ready = True
+        self._update_actions()
+        threading.Thread(target=self._light_worker_loop, name="lighting", daemon=True).start()
+        threading.Thread(target=self._stream_loop, name="live-preview", daemon=True).start()
 
         if not start_minimized:
             self.show_window(refresh=False)
 
         self.tray = WindowsTrayIcon(
-            on_open=lambda: self.root.after(0, self.show_window),
-            on_refresh=lambda: self.root.after(0, self.refresh_async),
-            on_select_dpi=lambda idx: self.root.after(0, lambda: self.quick_set_dpi_stage(idx)),
-            on_select_polling=lambda rate: self.root.after(0, lambda: self.quick_set_polling(rate)),
-            on_toggle_startup=lambda: self.root.after(0, self.toggle_startup),
-            on_exit=lambda: self.root.after(0, self.quit_app),
+            on_open=lambda: self._call_soon(self.show_window),
+            on_refresh=lambda: self._call_soon(self.refresh_async),
+            on_select_dpi=lambda idx: self._call_soon(lambda: self.quick_set_dpi_stage(idx)),
+            on_select_polling=lambda rate: self._call_soon(lambda: self.quick_set_polling(rate)),
+            on_toggle_startup=lambda: self._call_soon(self.toggle_startup),
+            on_exit=lambda: self._call_soon(self.quit_app),
             get_menu_spec=self._build_tray_menu_spec,
             on_hid_change=self._on_hid_change,
         )
@@ -542,7 +639,7 @@ class SagaProApp:
         make_label(hdr, ui, "POLLING RATE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         make_label(hdr, ui, "HZ", "label", theme.MUTED, theme.SURFACE).pack(side="right")
         self.polling_seg = Segmented(card.body, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES],
-                                     self.polling_var, lambda _v: None, width=LEFT_INNER_WIDTH)
+                                     self.polling_var, lambda _v: self.dpi_ui_changed(), width=LEFT_INNER_WIDTH)
         self.polling_seg.pack(anchor="w")
         return card
 
@@ -584,8 +681,11 @@ class SagaProApp:
                                      variant="secondary", width=live_w, height=40)
         self.apply_live_btn.pack(side="left")
         self.save_btn = Button(actions, ui, "Save to mouse", lambda: self.apply_settings_async(save_onboard=True),
-                               variant="primary", width=RIGHT_WIDTH - live_w - gap, height=40)
+                               variant="primary", width=RIGHT_WIDTH - live_w - gap, height=40,
+                               icon=icons.chip_glyph)
         self.save_btn.pack(side="left", padx=(px(gap), 0))
+        Tooltip(self.apply_live_btn, ui, lambda: self._tips["dpi_apply"])
+        Tooltip(self.save_btn, ui, lambda: self._tips["dpi_save"])
         return actions
 
     # ---- UI events ----------------------------------------------------------------
@@ -653,6 +753,101 @@ class SagaProApp:
         except Exception:
             pass
 
+    # ---- Apply live / Save to mouse: only when they would change something ------------------
+
+    def dpi_ui_changed(self) -> None:
+        """A DPI row or the polling rate changed in the window."""
+        if self._actions_ready:
+            self._schedule_actions()
+
+    def on_recent_colors_changed(self) -> None:
+        self._schedule_light_save()
+
+    def _schedule_actions(self) -> None:
+        """Update the buttons once the current burst of changes is over (a drag sends many)."""
+        if self._actions_job is None and not self._exiting:
+            self._actions_job = self.root.after_idle(self._update_actions)
+
+    def _ui_table(self) -> DpiTable:
+        """The DPI table shown in the window, as it would be written (unlike _collect_table_from_ui
+        it changes nothing in the window)."""
+        stages = [DpiStage(dpi=clamp_dpi(r.dpi), color=tuple(r.color), enabled=bool(r.enabled_var.get()))
+                  for r in self.stage_rows]
+        if not any(s.enabled for s in stages):
+            stages[0].enabled = True
+        active = self.active_stage_var.get()
+        if not (0 <= active < len(stages)) or not stages[active].enabled:
+            active = next(i for i, s in enumerate(stages) if s.enabled)
+        return DpiTable(polling_rate=self.polling_var.get(), active_stage=active, stages=stages)
+
+    def _ui_fp(self) -> str:
+        return fingerprint(table_fingerprint(self._ui_table()))
+
+    def _blocked(self, writing: bool) -> Optional[str]:
+        """Why nothing can be written now ("" while writing: no tooltip), or None."""
+        if writing:
+            return ""
+        with self.state_lock:
+            connected, asleep = self.connected, self.asleep
+        if not connected:
+            return "Connect the mouse first."
+        if asleep:
+            return "The mouse is asleep · move it to wake it."
+        return None
+
+    def _update_actions(self) -> None:
+        self._actions_job = None
+        if self._exiting:
+            return
+        # Performance: the live table is read back from the mouse; the saved one is remembered.
+        with self.state_lock:
+            live = self.dpi_table
+        ui_value = table_fingerprint(self._ui_table())
+        reason = self._blocked(self._dpi_writing)
+        if reason is None and live is None:
+            reason = "Reading the mouse's settings..."
+        if reason is None:
+            apply_on = fingerprint(ui_value) != fingerprint(table_fingerprint(live))
+            save_on = not self.memory.matches("dpi_saved", ui_value)
+            self._tips["dpi_apply"] = TIPS["dpi_apply" if apply_on else "dpi_apply_same"]
+            self._tips["dpi_save"] = TIPS["dpi_save" if save_on else "dpi_save_same"]
+        else:
+            apply_on = save_on = False
+            self._tips["dpi_apply"] = self._tips["dpi_save"] = reason
+        self.apply_live_btn.set_enabled(apply_on)
+        self.save_btn.set_enabled(save_on)
+
+        # Lighting: both the live and the saved effect are remembered (the mouse can't tell).
+        key = lighting_key(lighting_target(self.light_cfg))
+        reason = self._blocked(self._light_writing)
+        if reason is None:
+            apply_on = key != lighting_key(self._light_live)
+            save_on = key != lighting_key(self.memory.get("lighting_saved"))
+            self.lighting_page.set_actions(apply_on, save_on,
+                                           TIPS["light_apply" if apply_on else "light_apply_same"],
+                                           TIPS["light_save" if save_on else "light_save_same"])
+        else:
+            self.lighting_page.set_actions(False, False, reason, reason)
+
+    def _set_light_live(self, live: Optional[dict], persist: bool = True) -> None:
+        self._light_live = live
+        if persist:
+            self.memory.set("lighting_live", live)
+
+    def _reconcile_light_live(self, st: LightingState) -> None:
+        """After reading the mouse: what does it play now? It only tells mode, speed and
+        brightness, so a remembered effect (live, else saved) is trusted when those match."""
+        if st.mode == LIGHT_MODE_OFF:
+            live: Optional[dict] = {"on": False}
+        else:
+            live = None
+            if st.mode == LIGHT_MODE_FRAMES:
+                for cand in (self._light_live, self.memory.get("lighting_saved")):
+                    if isinstance(cand, dict) and cand.get("on") and cand.get("speed") == st.speed:
+                        live = dict(cand, bri=st.brightness)
+                        break
+        self._set_light_live(live)
+
     # ---- pages ----------------------------------------------------------------------
 
     def _on_page_change(self, page: int) -> None:
@@ -673,29 +868,50 @@ class SagaProApp:
         if what == "enabled":
             if cfg.enabled:
                 preset, bri = cfg.active.copy(), cfg.brightness
-                self._submit_light("upload", lambda: self._light_upload_job(preset, bri, save=False, quiet=True))
+                self._submit_light_write(lambda seq, target: self._light_upload_job(
+                    preset, bri, False, seq, target, quiet=True))
                 self._set_status("Lights on · loading the effect...", kind="busy")
             else:
-                self._submit_light("upload", self._light_off_job)
+                self._submit_light_write(lambda seq, target: self._light_off_job(seq, target))
                 self._set_status("Lights off (live) · Save to mouse to keep them off.", kind="ok")
         elif what in ("brightness", "brightness_final"):
             bri = cfg.brightness
-            self._submit_light("brightness", lambda: self.device.write_brightness(bri, LIVE_SLOT))
+            live = self._light_live
+            if isinstance(live, dict) and live.get("on"):
+                # the live write follows right away: count it as done, or Apply would blink while dragging
+                self._set_light_live(dict(live, bri=bri), persist=(what == "brightness_final"))
+            self._submit_light("brightness", lambda: self._light_brightness_job(bri))
         if what != "brightness":
             self._schedule_light_save()
         self._update_stream()
+        self._schedule_actions()
 
     def lighting_apply(self, save: bool) -> None:
         cfg = self.light_cfg
         preset, bri, enabled = cfg.active.copy(), cfg.brightness, cfg.enabled
-        self.lighting_page.set_busy(True)
         if enabled:
             self._set_status(f"Uploading “{preset.name}”...", kind="busy")
-            self._submit_light("upload", lambda: self._light_upload_job(preset, bri, save=save))
+            self._submit_light_write(lambda seq, target: self._light_upload_job(preset, bri, save, seq, target))
         else:
-            self._submit_light("upload", lambda: self._light_off_job(save=save, report=True))
+            self._submit_light_write(lambda seq, target: self._light_off_job(seq, target, save=save, report=True))
 
-    def _light_upload_job(self, preset: Preset, brightness: int, save: bool, quiet: bool = False) -> None:
+    def _submit_light_write(self, make_job: Callable[[int, dict], None]) -> None:
+        """Queue an upload or lights-off job. The buttons stay disabled until the newest one is done."""
+        self._light_seq += 1
+        seq, target = self._light_seq, lighting_target(self.light_cfg)
+        self._light_writing = True
+        self._submit_light("upload", lambda: make_job(seq, target))
+        self._update_actions()
+
+    def _light_brightness_job(self, bri: int) -> None:
+        try:
+            self.device.write_brightness(bri, LIVE_SLOT)
+        except Exception:
+            self._call_soon(lambda: self._set_light_live(None))    # what the mouse shows is unknown now
+            raise
+
+    def _light_upload_job(self, preset: Preset, brightness: int, save: bool, seq: int, target: dict,
+                          quiet: bool = False) -> None:
         frames = frames_for(preset)
         slots = (LIVE_SLOT, SAVED_SLOT) if save else (LIVE_SLOT,)
         last = {"pct": -1}
@@ -704,7 +920,7 @@ class SagaProApp:
             pct = int((slot_i + frac) / len(slots) * 100)
             if pct // 10 != last["pct"] // 10 and len(frames) > 1:
                 last["pct"] = pct
-                self.root.after(0, lambda: self._set_status(f"Uploading “{preset.name}”... {pct}%",
+                self._call_soon(lambda: self._set_status(f"Uploading “{preset.name}”... {pct}%",
                                                             kind="busy"))
 
         try:
@@ -716,29 +932,42 @@ class SagaProApp:
                 msg = f"Saved to mouse · “{preset.name}” stays on after power off"
             else:
                 msg = f"Applied live · “{preset.name}”" + ("" if quiet else " (Save to mouse to keep it)")
-            self.root.after(0, lambda: self._after_light_job(msg, "ok"))
+            self._call_soon(lambda: self._after_light_job(msg, "ok", seq=seq, target=target, save=save))
         except Exception as exc:
-            self.root.after(0, lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error"))
+            self._call_soon(lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error", seq=seq))
 
-    def _light_off_job(self, save: bool = False, report: bool = False) -> None:
+    def _light_off_job(self, seq: int, target: dict, save: bool = False, report: bool = False) -> None:
         try:
             self._ensure_awake_for_lighting()
             self.device.lights_off(LIVE_SLOT)
             if save:
                 self.device.lights_off(SAVED_SLOT)
             msg = "Saved to mouse · lights stay off" if save else "Lights off (live)"
-            self.root.after(0, lambda: self._after_light_job(msg, "ok", report))
+            self._call_soon(lambda: self._after_light_job(msg, "ok", report, seq=seq, target=target, save=save))
         except Exception as exc:
-            self.root.after(0, lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error"))
+            self._call_soon(lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error", seq=seq))
 
     def _ensure_awake_for_lighting(self) -> None:
-        if not self.device.is_awake():
+        state = self.device.link_state()
+        if state is None:
+            raise HidError("the mouse is not answering · move it to wake it, then try again")
+        if not state:
             raise HidError("the mouse is asleep · move it to wake it, then try again")
 
-    def _after_light_job(self, msg: str, kind: str, report: bool = True) -> None:
-        self.lighting_page.set_busy(False)
+    def _after_light_job(self, msg: str, kind: str, report: bool = True, seq: Optional[int] = None,
+                         target: Optional[dict] = None, save: bool = False) -> None:
+        if seq is not None:
+            if kind == "ok":
+                self._set_light_live(target)
+                if save:
+                    self.memory.set("lighting_saved", target)
+            else:
+                self._set_light_live(None)          # may be half written
+            if seq == self._light_seq:
+                self._light_writing = False
         if report or kind == "error":
             self._set_status(msg, kind=kind)
+        self._update_actions()
 
     def _submit_light(self, key: str, job: Callable[[], None]) -> None:
         """Queue a lighting device job; a newer job with the same key replaces a waiting one."""
@@ -751,7 +980,7 @@ class SagaProApp:
         while not self._exiting:
             with self._light_cv:
                 while not self._light_jobs and not self._exiting:
-                    self._light_cv.wait(0.5)
+                    self._light_cv.wait()           # woken by _submit_light / quit_app: no idle wake-ups
                 if self._exiting:
                     return
                 _key, job = self._light_jobs.popitem(last=False)
@@ -759,9 +988,10 @@ class SagaProApp:
             try:
                 job()
             except Exception as exc:
-                self.root.after(0, lambda e=str(exc): self._set_status(f"Lighting failed: {e}", kind="error"))
+                self._call_soon(lambda e=str(exc): self._set_status(f"Lighting failed: {e}", kind="error"))
             finally:
                 self._light_busy = False
+                self._stream_wake.set()             # the preview stream waits for lighting jobs
 
     def _schedule_light_save(self) -> None:
         if self._light_save_id is not None:
@@ -786,6 +1016,15 @@ class SagaProApp:
         self._stream_src = (cfg.active, self.lighting_page.clock_origin) if on else None
         self._stream_wake.set()
 
+    def _on_root_map(self, e: tk.Event) -> None:
+        if e.widget is not self.root or self._exiting or not self._actions_ready:
+            return
+        if self._window_visible() and self.page_var.get() == PAGE_LIGHTING:
+            self.lighting_page.show()
+        else:
+            self.lighting_page.hide()
+        self._update_stream()
+
     def _window_visible(self) -> bool:
         try:
             return self.root.state() == "normal"
@@ -798,7 +1037,10 @@ class SagaProApp:
         while not self._exiting:
             src = self._stream_src
             if src is None or self._light_busy:
-                self._stream_wake.wait(0.5)
+                # Sleep until something changes (_update_stream, a finished lighting job, quit):
+                # no wake-ups while the window is hidden. The flag is cleared after waking and the
+                # state read again, so a change made in between is never missed.
+                self._stream_wake.wait()
                 self._stream_wake.clear()
                 continue
             preset, t0 = src
@@ -826,9 +1068,10 @@ class SagaProApp:
 
     def _schedule_poll(self) -> None:
         if not self._exiting:
-            self.root.after(POLL_INTERVAL_MS, self._poll_tick)
+            self._poll_job = self.root.after(POLL_INTERVAL_MS, self._poll_tick)
 
     def _poll_tick(self) -> None:
+        self._poll_job = None
         if not self._exiting:
             self.refresh_async(silent=True)
             self._schedule_poll()
@@ -844,16 +1087,22 @@ class SagaProApp:
         threading.Thread(target=self._refresh_worker, args=(silent,), daemon=True).start()
 
     def _refresh_worker(self, silent: bool) -> None:
-        ok = False  # True once battery and settings were read from an awake mouse
+        ok = False        # True once battery and settings were read from an awake mouse
+        answered = False  # True once the mouse or the dongle answered at all
         try:
             dev_info = self.device.ensure_connected()
-            awake = self.device.is_awake()
-            if not awake:
+            self._conn_base = dev_info.connection_label
+            self._watch_link(dev_info)
+            state = self.device.link_state()
+            if state is None:
+                raise NoReplyError("the 2.4 GHz dongle did not answer")
+            answered = True
+            if not state:
                 with self.state_lock:
                     self.connected = True
                     self.asleep = True
                     self.conn_label = f"{dev_info.connection_label} (Asleep)"
-                self.root.after(0, lambda: self._sync_ui_from_state(silent=silent))
+                self._call_soon(lambda: self._sync_ui_from_state(silent=silent))
                 return
 
             bat = self.device.read_battery()
@@ -873,22 +1122,55 @@ class SagaProApp:
                 if light is not None:
                     self.light_state = light
             ok = True
-            self.root.after(0, lambda: self._sync_ui_from_state(silent=silent))
+            self._call_soon(lambda: self._sync_ui_from_state(silent=silent))
         except DeviceNotFoundError:
+            self.link_watcher.watch(None)
             with self.state_lock:
                 self.connected = False
                 self.asleep = False
                 self.conn_label = "Not Connected"
                 self.battery = None
-            self.root.after(0, lambda: self._sync_ui_from_state(silent=silent, err="Mouse not connected."))
-        except (NoReplyError, HidError) as exc:
-            self.root.after(0, lambda e=str(exc): self._sync_ui_from_state(silent=silent, err=e))
+            self._call_soon(lambda: self._sync_ui_from_state(silent=silent, err="Mouse not connected."))
+        except NoReplyError as exc:
+            self._call_soon(lambda e=str(exc): self._after_no_reply(silent, e))
+        except HidError as exc:
+            self._call_soon(lambda e=str(exc): self._sync_ui_from_state(silent=silent, err=e))
         finally:
             if not self._exiting:
-                self.root.after(0, lambda: self._refresh_done(ok))
+                self._call_soon(lambda: self._refresh_done(ok or answered))
+
+    def _after_no_reply(self, silent: bool, err: str) -> None:
+        """Nothing came back. Almost always the 2.4 GHz link re-syncing (~1.6 s), so ask again a
+        little later and say nothing; only after several tries show the mouse as out of reach."""
+        if self._exiting:
+            return
+        if self._link_retry_pending():
+            self._set_status("Connection changed · waiting for the mouse...", kind="busy")
+            return
+        self._no_reply_count += 1
+        if self._no_reply_count <= NO_REPLY_RETRIES:
+            if not silent:
+                self._set_status("Waiting for the mouse to answer...", kind="busy")
+            cancel_after(self.root, self._no_reply_job)
+            self._no_reply_job = self.root.after(NO_REPLY_RETRY_MS, lambda: self._retry_refresh(silent))
+            return
+        self._no_reply_count = 0
+        with self.state_lock:
+            self.connected = True
+            self.asleep = True
+            self.conn_label = f"{self._conn_base} (Asleep)"
+        self._sync_ui_from_state(silent=True)
+        if not silent:
+            self._set_status("The mouse is not answering · move it to wake it.")
+
+    def _retry_refresh(self, silent: bool) -> None:
+        self._no_reply_job = None
+        self.refresh_async(silent=silent)
 
     def _refresh_done(self, ok: bool) -> None:
         self._refresh_inflight = False
+        if ok:
+            self._no_reply_count = 0
         if self._refresh_queued is not None:
             silent, self._refresh_queued = self._refresh_queued, None
             self.refresh_async(silent=silent)   # its result settles any pending re-read
@@ -896,6 +1178,61 @@ class SagaProApp:
         if self._link_waiting:
             self._link_waiting = False
             self._continue_link_refresh(ok)
+
+    # ---- link events of the 2.4 GHz dongle ------------------------------------------------
+
+    def _watch_link(self, info) -> None:
+        """Listen for the dongle's link events (wireless only: the cable has no radio link)."""
+        if info.is_wired:
+            self.link_watcher.watch(None)
+        else:
+            self.link_watcher.watch(info.path, info.in_len)
+
+    def _on_link_event(self, up: bool) -> None:
+        """Watcher thread: the radio link went down or came back."""
+        self._call_soon(lambda: self._link_changed(up))
+
+    def _on_dpi_stage_event(self) -> None:
+        """Watcher thread: the DPI button on the mouse switched the stage."""
+        self._call_soon(lambda: self.root.after(DPI_EVENT_DELAY_MS, lambda: self.refresh_async(silent=True)))
+
+    def _call_soon(self, fn: Callable[[], None]) -> None:
+        if self._exiting:
+            return
+        try:
+            self.root.after(0, fn)
+        except (RuntimeError, tk.TclError):
+            pass                                # the window is closing
+
+    def _link_changed(self, up: bool) -> None:
+        if self._exiting:
+            return
+        self._link_up = up
+        cancel_after(self.root, self._link_lost_job)
+        cancel_after(self.root, self._link_back_job)
+        self._link_lost_job = self._link_back_job = None
+        if up:
+            self._link_back_job = self.root.after(LINK_BACK_DELAY_MS, self._on_link_back)
+        else:
+            self._link_lost_job = self.root.after(LINK_LOST_GRACE_MS, self._on_link_lost)
+
+    def _on_link_lost(self) -> None:
+        """The link stayed down: the mouse went to sleep (or out of range). Shown right away,
+        without asking the mouse anything."""
+        self._link_lost_job = None
+        if self._link_up is not False:
+            return
+        with self.state_lock:
+            if not self.connected or self.asleep:
+                return
+            self.asleep = True
+            self.conn_label = f"{self._conn_base} (Asleep)"
+        self._sync_ui_from_state(silent=True)
+
+    def _on_link_back(self) -> None:
+        self._link_back_job = None
+        self._no_reply_count = 0
+        self.refresh_async(silent=True)
 
     # ---- automatic refresh when the cable or the dongle is plugged in or out -----------
 
@@ -907,7 +1244,7 @@ class SagaProApp:
         if not any(f"PID_{pid:04X}" in path for pid in SAGA_PRO_PIDS):
             return
         if not self._exiting:
-            self.root.after(0, self._start_link_refresh)
+            self._call_soon(self._start_link_refresh)
 
     def _start_link_refresh(self) -> None:
         """(Re)start the re-read sequence. A burst of events (one per HID interface) restarts it."""
@@ -980,12 +1317,18 @@ class SagaProApp:
             self.dpi_tile.set("--", "DPI", theme.MUTED)
             self.hz_tile.set("--", "Hz polling", theme.MUTED)
 
-        if table is not None and not silent:
-            self.polling_var.set(table.polling_rate)
-            self.polling_seg.refresh()
-            for i, stage in enumerate(table.stages):
-                self.stage_rows[i].load_stage(stage)
-            self.set_active_stage(table.active_stage, enable=False)
+        if table is not None:
+            # A visible refresh shows what the mouse uses. A silent one does too when it changed
+            # (DPI button on the mouse, tray menu), unless the rows hold edits not applied yet.
+            src = fingerprint(table_fingerprint(table))
+            unedited = self._ui_loaded_fp is not None and self._ui_fp() == self._ui_loaded_fp
+            if not silent or (unedited and src != self._ui_loaded_src):
+                self.polling_var.set(table.polling_rate)
+                self.polling_seg.refresh()
+                for i, stage in enumerate(table.stages):
+                    self.stage_rows[i].load_stage(stage)
+                self.set_active_stage(table.active_stage, enable=False)
+                self._ui_loaded_src, self._ui_loaded_fp = src, self._ui_fp()
 
         with self.state_lock:
             light, self.light_state = self.light_state, None
@@ -994,7 +1337,9 @@ class SagaProApp:
             self.lighting_page.set_device_state(light.mode != LIGHT_MODE_OFF, light.brightness)
             if (self.light_cfg.enabled, self.light_cfg.brightness) != before:
                 self._schedule_light_save()
+            self._reconcile_light_live(light)
         self._update_stream()
+        self._update_actions()
 
         if err:
             if self._link_retry_pending():
@@ -1022,12 +1367,12 @@ class SagaProApp:
     def apply_settings_async(self, save_onboard: bool = True) -> None:
         table = self._collect_table_from_ui()
         self._set_status("Saving to mouse..." if save_onboard else "Applying live...", kind="busy")
-        self._set_write_buttons(False)
-        threading.Thread(target=self._write_worker, args=(table, save_onboard), daemon=True).start()
+        self._start_dpi_write(table, save_onboard)
 
-    def _set_write_buttons(self, enabled: bool) -> None:
-        self.apply_live_btn.set_enabled(enabled)
-        self.save_btn.set_enabled(enabled)
+    def _start_dpi_write(self, table: DpiTable, save_onboard: bool) -> None:
+        self._dpi_writing = True
+        self._update_actions()
+        threading.Thread(target=self._write_worker, args=(table, save_onboard), daemon=True).start()
 
     def _write_worker(self, table: DpiTable, save_onboard: bool) -> None:
         try:
@@ -1039,17 +1384,20 @@ class SagaProApp:
                 note = f" (mouse capped polling to {confirmed.polling_rate} Hz in this mode)"
             prefix = "Saved to mouse" if save_onboard else "Applied live"
             msg = f"{prefix} · {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
-            self.root.after(0, lambda: self._after_write_ok(msg))
+            self._call_soon(lambda: self._after_write_ok(msg, confirmed, save_onboard))
         except Exception as exc:
-            self.root.after(0, lambda e=str(exc): self._after_write_failed(e))
+            self._call_soon(lambda e=str(exc): self._after_write_failed(e))
 
-    def _after_write_ok(self, msg: str) -> None:
-        self._set_write_buttons(True)
+    def _after_write_ok(self, msg: str, confirmed: DpiTable, saved: bool) -> None:
+        self._dpi_writing = False
+        if saved:
+            self.memory.set("dpi_saved", table_fingerprint(confirmed))
         self._sync_ui_from_state(silent=False)
         self._set_status(msg, kind="ok")
 
     def _after_write_failed(self, err: str) -> None:
-        self._set_write_buttons(True)
+        self._dpi_writing = False
+        self._update_actions()
         self._set_status(f"Write failed: {err}", kind="error")
 
     def quick_set_dpi_stage(self, stage_idx: int) -> None:
@@ -1062,7 +1410,7 @@ class SagaProApp:
         if 0 <= stage_idx < len(stages):
             stages[stage_idx].enabled = True
             new_table = DpiTable(polling_rate=table.polling_rate, active_stage=stage_idx, stages=stages)
-            threading.Thread(target=self._write_worker, args=(new_table, True), daemon=True).start()
+            self._start_dpi_write(new_table, True)
 
     def quick_set_polling(self, rate: int) -> None:
         with self.state_lock:
@@ -1075,7 +1423,7 @@ class SagaProApp:
             active_stage=table.active_stage,
             stages=[DpiStage(s.dpi, s.color, s.enabled) for s in table.stages],
         )
-        threading.Thread(target=self._write_worker, args=(new_table, True), daemon=True).start()
+        self._start_dpi_write(new_table, True)
 
     # ---- tray ---------------------------------------------------------------------------
 
@@ -1155,9 +1503,14 @@ class SagaProApp:
         if self._light_save_id is not None:
             self.root.after_cancel(self._light_save_id)
             self._save_light_cfg()
+        for job in (self._actions_job, self._link_lost_job, self._link_back_job, self._no_reply_job,
+                    self._link_after_id, self._poll_job):
+            cancel_after(self.root, job)
         self._stream_src = None
+        self._stream_wake.set()
         with self._light_cv:
             self._light_cv.notify_all()
+        self.link_watcher.stop()
         self.tray.stop()
         self.device.close()
         self.root.destroy()

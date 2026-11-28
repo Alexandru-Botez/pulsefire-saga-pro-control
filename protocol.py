@@ -202,6 +202,19 @@ def parse_connection(report: bytes) -> bool:
     return len(report) > 2 and report[2] == 1
 
 
+def parse_link_event(report: bytes) -> Optional[bool]:
+    """The 2.4 GHz dongle reports its radio link on its own: fb 0a 00 = lost (the mouse went to
+    sleep, or the link is re-syncing, which takes ~1.6 s), fb 0a 01 = back. None for any other report."""
+    if len(report) >= 3 and report[0] == EVENT_REPORT and report[1] == EVENT_LINK and report[2] in (0, 1):
+        return report[2] == 1
+    return None
+
+
+def is_dpi_stage_event(report: bytes) -> bool:
+    """fb 08 ...: the DPI button on the mouse switched the stage."""
+    return len(report) >= 2 and report[0] == EVENT_REPORT and report[1] == EVENT_DPI_STAGE
+
+
 def parse_dpi_table(report: bytes) -> DpiTable:
     polling_code = report[2]
     polling_rate = CODE_TO_POLLING.get(polling_code, 1000)

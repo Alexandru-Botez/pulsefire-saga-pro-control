@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 import tkinter as tk
 import tkinter.font as tkfont
+from collections import OrderedDict
 from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
 
 import theme
@@ -72,6 +73,10 @@ class Ui:
             "icon_small": (self.icon_family or f, 8 if self.icon_family else 9),
         }
         self._images: Dict[Hashable, tk.PhotoImage] = {}
+        # Images of arbitrary colors (picked by the user) are kept in a small LRU instead:
+        # caching every shade a color-picker drag passes through would grow without end.
+        # Whoever shows such an image keeps its own reference, so eviction never blanks it.
+        self._volatile: "OrderedDict[Hashable, tk.PhotoImage]" = OrderedDict()
         self._font_objs: Dict[tuple, tkfont.Font] = {}
 
     # Glyphs from Segoe Fluent Icons / MDL2 Assets, with plain-text fallbacks.
@@ -105,25 +110,49 @@ class Ui:
 
     # ---- images ----------------------------------------------------------------
 
-    def _photo(self, key: Hashable, make: Callable[[], Tuple[int, int, bytes, int]]) -> tk.PhotoImage:
+    VOLATILE_MAX = 96
+
+    def _photo(self, key: Hashable, make: Callable[[], Tuple[int, int, bytes, int]],
+               volatile: bool = False) -> tk.PhotoImage:
         img = self._images.get(key)
-        if img is None:
-            w, h, raw, ch = make()
-            img = tk.PhotoImage(master=self.root, data=png_base64(w, h, raw, ch), format="png")
+        if img is not None:
+            return img
+        if volatile:
+            img = self._volatile.get(key)
+            if img is not None:
+                self._volatile.move_to_end(key)
+                return img
+        w, h, raw, ch = make()
+        img = tk.PhotoImage(master=self.root, data=png_base64(w, h, raw, ch), format="png")
+        if volatile:
+            self._volatile[key] = img
+            while len(self._volatile) > self.VOLATILE_MAX:
+                self._volatile.popitem(last=False)
+        else:
             self._images[key] = img
         return img
 
-    def rrect(self, w: int, h: int, r: float, fill, bg=None, border=None, bw: float = 0.0) -> tk.PhotoImage:
-        """Rounded rectangle; opaque when `bg` is given, alpha otherwise."""
+    def rrect(self, w: int, h: int, r: float, fill, bg=None, border=None, bw: float = 0.0,
+              volatile: bool = False) -> tk.PhotoImage:
+        """Rounded rectangle; opaque when `bg` is given, alpha otherwise. `volatile` for any color
+        the user picks (see _volatile): the caller then keeps a reference while it shows it."""
         w, h = max(1, int(w)), max(1, int(h))
         key = ("rr", w, h, round(r, 2), _hex(fill), bg and _hex(bg), border and _hex(border), bw)
-        return self._photo(key, lambda: (w, h) + rounded_rect_pixels(w, h, r, fill, bg, border, bw))
+        return self._photo(key, lambda: (w, h) + rounded_rect_pixels(w, h, r, fill, bg, border, bw), volatile)
 
-    def gfx_image(self, key: Hashable, make: Callable[[], Image]) -> tk.PhotoImage:
+    def pixels(self, key: Hashable, make: Callable[[], Tuple[int, int, bytes, int]]) -> tk.PhotoImage:
+        """Cached image from raw pixels: `make` returns (width, height, bytes, channels)."""
+        return self._photo(("px",) + tuple(key if isinstance(key, tuple) else (key,)), make)
+
+    def gfx_image(self, key: Hashable, make: Callable[[], Image], volatile: bool = False) -> tk.PhotoImage:
         def build():
             im = make()
             return im.w, im.h, im.rgba_bytes(), 4
-        return self._photo(("gfx",) + tuple(key if isinstance(key, tuple) else (key,)), build)
+        return self._photo(("gfx",) + tuple(key if isinstance(key, tuple) else (key,)), build, volatile)
+
+    @property
+    def cached_images(self) -> int:
+        return len(self._images) + len(self._volatile)
 
     def ring(self, size: int, radius: float, width: float, frac: float, color, track, bg) -> tk.PhotoImage:
         key = ("ring", size, radius, width, round(frac, 3), _hex(color), _hex(track), _hex(bg))
@@ -188,9 +217,15 @@ class Button(tk.Canvas):
                      border="#2E2F3A", fg="#D6D7DE", font="icon"),
     }
 
+    DISABLED_FILL = "#191A20"
+    DISABLED_FG = "#5C5E6B"
+    ICON_SIZE = 16          # 96-DPI px
+    ICON_GAP = 8
+
     def __init__(self, parent: tk.Misc, ui: Ui, text: str, command: Callable[[], None],
                  variant: str = "secondary", width: int = 120, height: int = 40, radius: int = 10,
-                 bg: str = theme.BG, font: Optional[str] = None) -> None:
+                 bg: str = theme.BG, font: Optional[str] = None,
+                 icon: Optional[Callable[[int, str], Image]] = None) -> None:
         self.ui = ui
         self.v = dict(self.VARIANTS[variant])
         self._cw, self._ch, self._r = ui.px(width), ui.px(height), ui.px(radius)
@@ -200,9 +235,13 @@ class Button(tk.Canvas):
         self._state = "normal"
         self._enabled = True
         self._focus = False
+        self._font_key = font or self.v["font"]
+        self._icon = icon                      # draws the glyph: (size px, color) -> Image
         self._img = self.create_image(0, 0, anchor="nw")
+        self._icon_item = self.create_image(0, self._ch / 2, anchor="w") if icon else None
         self._txt = self.create_text(self._cw / 2, self._ch / 2, text=text, fill=self.v["fg"],
-                                     font=ui.font(font or self.v["font"]))
+                                     font=ui.font(self._font_key))
+        self._layout(text)
         for seq, fn in (("<Enter>", self._on_enter), ("<Leave>", self._on_leave),
                         ("<ButtonPress-1>", self._on_press), ("<ButtonRelease-1>", self._on_release),
                         ("<KeyPress-space>", self._on_key), ("<Return>", self._on_key),
@@ -211,10 +250,23 @@ class Button(tk.Canvas):
             self.bind(seq, fn)
         self._redraw()
 
+    def _layout(self, text: str) -> None:
+        """Center the text, or the icon + text group when there is an icon."""
+        if self._icon_item is None:
+            self.coords(self._txt, self._cw / 2, self._ch / 2)
+            self.itemconfigure(self._txt, anchor="center")
+            return
+        s, gap = self.ui.px(self.ICON_SIZE), self.ui.px(self.ICON_GAP)
+        x0 = (self._cw - (s + gap + self.ui.measure(text, self._font_key))) / 2
+        self.coords(self._icon_item, round(x0), self._ch / 2)
+        self.coords(self._txt, x0 + s + gap, self._ch / 2)
+        self.itemconfigure(self._txt, anchor="w")
+
     def _redraw(self) -> None:
         v = self.v
         if not self._enabled:
-            fill, fg, border = "#1A1B21", theme.MUTED, v["border"]
+            # Flat and dim, no border: reads as "nothing to do here" next to an enabled button.
+            fill, fg, border = self.DISABLED_FILL, self.DISABLED_FG, None
         else:
             fill = {"hover": v["hover"], "pressed": v["pressed"]}.get(self._state, v["fill"])
             fg, border = v["fg"], v["border"]
@@ -224,6 +276,10 @@ class Button(tk.Canvas):
         img = self.ui.rrect(self._cw, self._ch, self._r, fill, None, border, bw)
         self.itemconfigure(self._img, image=img)
         self.itemconfigure(self._txt, fill=fg)
+        if self._icon_item is not None:
+            s = self.ui.px(self.ICON_SIZE)
+            glyph = self.ui.gfx_image(("btn-icon", self._icon, s, fg), lambda: self._icon(s, fg))
+            self.itemconfigure(self._icon_item, image=glyph)
 
     def _on_enter(self, _e=None) -> None:
         if self._enabled:
@@ -258,12 +314,74 @@ class Button(tk.Canvas):
         self._redraw()
 
     def set_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == self._enabled:
+            return
         self._enabled = enabled
+        if not enabled:
+            self._state = "normal"
         self.configure(cursor="hand2" if enabled else "arrow")
         self._redraw()
 
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
     def set_text(self, text: str) -> None:
         self.itemconfigure(self._txt, text=text)
+        self._layout(text)
+
+
+class Tooltip:
+    """Small dark hint shown under a widget after the pointer rests on it.
+    `text` is called each time, so it can explain the widget's current state."""
+
+    DELAY_MS = 450
+
+    def __init__(self, widget: tk.Misc, ui: Ui, text: Callable[[], str], width: int = 260) -> None:
+        self.widget, self.ui, self.text, self.width = widget, ui, text, width
+        self._job: Optional[str] = None
+        self._tip: Optional[tk.Toplevel] = None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+        widget.bind("<Destroy>", self.hide, add="+")
+
+    def _schedule(self, _e=None) -> None:
+        cancel_after(self.widget, self._job)
+        self._job = self.widget.after(self.DELAY_MS, self.show)
+
+    def show(self) -> None:
+        self._job = None
+        text = self.text()
+        if not text or self._tip is not None or not self.widget.winfo_viewable():
+            return
+        ui, px = self.ui, self.ui.px
+        tip = tk.Toplevel(self.widget)
+        tip.wm_overrideredirect(True)
+        tip.attributes("-topmost", True)
+        tip.configure(bg=theme.BORDER_STRONG)
+        tk.Label(tip, text=text, font=ui.font("small"), fg=theme.TEXT, bg=theme.SURFACE_2, justify="left",
+                 wraplength=px(self.width), padx=px(10), pady=px(7)).pack(padx=1, pady=1)
+        tip.update_idletasks()
+        w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
+        x = self.widget.winfo_rootx() + (self.widget.winfo_width() - w) // 2
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(6)
+        sw, sh = self.widget.winfo_screenwidth(), self.widget.winfo_screenheight()
+        if y + h > sh:                                   # no room below: show it above
+            y = self.widget.winfo_rooty() - h - px(6)
+        tip.geometry(f"+{max(0, min(x, sw - w))}+{max(0, y)}")
+        self._tip = tip
+
+    def hide(self, _e=None) -> None:
+        cancel_after(self.widget, self._job)
+        self._job = None
+        if self._tip is not None:
+            try:
+                self._tip.destroy()
+            except tk.TclError:
+                pass
+            self._tip = None
 
 
 # --------------------------------------------------------------------------- segmented control
@@ -503,6 +621,7 @@ class ColorDot(tk.Canvas):
         self._focus = False
         self._dim = False
         self._command = command
+        self._photo_ref: Optional[tk.PhotoImage] = None     # shown image (volatile cache entry)
         self._img = self.create_image(0, 0, anchor="nw")
         self.bind("<Button-1>", lambda e: command())
         self.bind("<KeyPress-space>", lambda e: command())
@@ -532,7 +651,8 @@ class ColorDot(tk.Canvas):
             img.fill(sd_circle(c, c, c - rw - gap), color)
             return img
 
-        self.itemconfigure(self._img, image=self.ui.gfx_image(("dot", n, color, ring), build))
+        self._photo_ref = self.ui.gfx_image(("dot", n, color, ring), build, volatile=True)
+        self.itemconfigure(self._img, image=self._photo_ref)
 
     def set_color(self, color: str, dim: bool = False) -> None:
         self._color = color

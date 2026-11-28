@@ -17,6 +17,7 @@ from gfx import (
     sd_inner_stroke,
     sd_polyline,
     sd_round_rect,
+    sd_segment,
 )
 
 APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
@@ -199,6 +200,28 @@ def tray_badge(size: int, level: Optional[int], charging: bool = False, asleep: 
         y0 = n // 2 - s // 2
         img.fill(sd_round_rect(x0, y0, x0 + dash_w, y0 + s, s / 2.0), pal["muted"])
     return img
+
+
+def chip_glyph(size: int, color) -> Image:
+    """A memory chip (outlined body, die in the middle, pins on every side): "stored in the
+    mouse's onboard memory", shown on the Save to mouse buttons. Small sizes get two pins
+    per side instead of three so they stay apart."""
+    n = int(size)
+    img = Image(n, n)
+    stroke = max(1.25, n * 0.085)
+    lo, hi = n * 0.22, n * 0.78
+    img.fill(sd_inner_stroke(sd_round_rect(lo, lo, hi, hi, n * 0.12), stroke), color)
+    img.fill(sd_round_rect(n * 0.40, n * 0.40, n * 0.60, n * 0.60, n * 0.04), color)
+    pin_r = max(0.6, n * 0.04)
+    for t in ((0.38, 0.62) if n < 22 else (0.36, 0.5, 0.64)):
+        p = n * t
+        for a, b in (((p, n * 0.06), (p, lo)), ((p, hi), (p, n * 0.94)),
+                     ((n * 0.06, p), (lo, p)), ((hi, p), (n * 0.94, p))):
+            img.fill(sd_segment(a[0], a[1], b[0], b[1], pin_r), color)
+    return img
+
+
+GLYPHS = {"chip": chip_glyph}
 
 
 def stage_dot(size: int, color, ring=None) -> Image:

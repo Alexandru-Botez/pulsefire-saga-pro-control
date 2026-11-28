@@ -204,6 +204,7 @@ class LightingConfig:
     preview_on_mouse: bool = True
     active_id: str = ""
     presets: List[Preset] = field(default_factory=default_presets)
+    recent_colors: List[str] = field(default_factory=list)      # color picker, newest first
 
     def __post_init__(self) -> None:
         if not self.presets:
@@ -247,9 +248,22 @@ def load_config() -> LightingConfig:
             preview_on_mouse=bool(data.get("preview_on_mouse", True)),
             active_id=str(data.get("active_id", "")),
             presets=presets,
+            recent_colors=_recent_colors(data.get("recent_colors", [])),
         )
     except (OSError, ValueError, TypeError, AttributeError):
         return LightingConfig()
+
+
+def _recent_colors(raw) -> List[str]:
+    out: List[str] = []
+    for c in raw if isinstance(raw, list) else []:
+        try:
+            c = rgb_to_hex(hex_to_rgb(str(c))).upper()
+        except ValueError:
+            continue
+        if c not in out:
+            out.append(c)
+    return out[:8]
 
 
 def save_config(cfg: LightingConfig) -> Optional[str]:
@@ -261,6 +275,7 @@ def save_config(cfg: LightingConfig) -> Optional[str]:
         "preview_on_mouse": cfg.preview_on_mouse,
         "active_id": cfg.active_id,
         "presets": [dict(asdict(p), stops=[[p_, c] for p_, c in p.stops]) for p in cfg.presets],
+        "recent_colors": list(cfg.recent_colors),
     }
     try:
         os.makedirs(config_dir(), exist_ok=True)

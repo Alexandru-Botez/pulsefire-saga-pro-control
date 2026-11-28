@@ -108,6 +108,17 @@ class BatteryTests(unittest.TestCase):
         self.assertEqual(P.ChargeStatus.from_byte(0x42), P.ChargeStatus.UNKNOWN)
         self.assertEqual(P.ChargeStatus.CHARGING.label, "Charging")
 
+    def test_link_events(self):
+        # Captured from the 2.4 GHz dongle: link lost, then back ~1.6 s later.
+        self.assertIs(P.parse_link_event(report("fb 0a 00 00 00 00 00 00")), False)
+        self.assertIs(P.parse_link_event(report("fb 0a 01 00 00 00 00 00")), True)
+        self.assertIsNone(P.parse_link_event(report("fb 01 01 00 01")))          # a button press
+        self.assertIsNone(P.parse_link_event(report("fb 0a 07")))
+        self.assertIsNone(P.parse_link_event(report("51 02 64")))
+        self.assertIsNone(P.parse_link_event(bytes([0xFB])))
+        self.assertTrue(P.is_dpi_stage_event(report("fb 08 02")))
+        self.assertFalse(P.is_dpi_stage_event(report("fb 0a 00")))
+
     def test_connection(self):
         self.assertTrue(P.parse_connection(report("53 01 01")))
         self.assertFalse(P.parse_connection(report("53 01 00")))
