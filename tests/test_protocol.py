@@ -119,6 +119,14 @@ class BatteryTests(unittest.TestCase):
         self.assertTrue(P.is_dpi_stage_event(report("fb 08 02")))
         self.assertFalse(P.is_dpi_stage_event(report("fb 0a 00")))
 
+    def test_dpi_stage_event_carries_stage_and_dpi(self):
+        self.assertEqual(P.parse_dpi_stage_event(report("fb 08 00 07")), (0, 400))
+        self.assertEqual(P.parse_dpi_stage_event(report("fb 08 01 0f 00")), (1, 800))
+        self.assertEqual(P.parse_dpi_stage_event(report("fb 08 04 07 02")), (4, 26000))
+        self.assertEqual(P.parse_dpi_stage_event(bytes.fromhex("fb08")), (None, None))      # short
+        self.assertEqual(P.parse_dpi_stage_event(report("fb 08 02")), (2, None))            # no DPI code
+        self.assertEqual(P.parse_dpi_stage_event(report("fb 08 09 ff ff")), (None, None))   # out of range
+
     def test_connection(self):
         self.assertTrue(P.parse_connection(report("53 01 01")))
         self.assertFalse(P.parse_connection(report("53 01 00")))

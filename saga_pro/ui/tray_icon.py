@@ -380,10 +380,12 @@ class TrayMenuSpec:
         active_color: Optional[Tuple[int, int, int]] = None,
         low_alert: int = 0,
         full_alert: bool = False,
+        dpi_overlay: bool = False,
     ) -> None:
         self.status_text = status_text
         self.low_alert = low_alert          # battery % of the low-battery notification, 0 = off
         self.full_alert = full_alert        # notify when fully charged
+        self.dpi_overlay = dpi_overlay      # on-screen indicator when the DPI stage changes
         # (stage index, label, checked[, LED color])
         self.dpi_items = dpi_items
         self.polling_items = polling_items
@@ -402,6 +404,7 @@ class WindowsTrayIcon:
     ID_EXIT = 1004
     ID_OPEN_LOG = 1005
     ID_FULL_ALERT = 1006
+    ID_DPI_OVERLAY = 1007
     ID_DPI_BASE = 2000
     ID_POLL_BASE = 3000
     ID_ALERT_BASE = 30000         # + battery % (0 = off); past the polling ids (3000 + rate)
@@ -420,17 +423,20 @@ class WindowsTrayIcon:
         on_open_log: Optional[Callable[[], None]] = None,
         on_set_low_alert: Optional[Callable[[int], None]] = None,
         on_toggle_full_alert: Optional[Callable[[], None]] = None,
+        on_toggle_dpi_overlay: Optional[Callable[[], None]] = None,
     ) -> None:
         """
         `on_hid_change(device_path, arrived)` is called on the tray thread whenever a HID
         device interface is plugged in or removed (USB cable, wireless dongle...).
         `on_open_log` adds "Open log" to the menu; `on_set_low_alert(pct)` (0 = off) and
-        `on_toggle_full_alert` add the "Battery alerts" submenu.
+        `on_toggle_full_alert` add the "Battery alerts" submenu; `on_toggle_dpi_overlay` adds
+        "Show on screen" to the DPI stage submenu.
         """
         self._on_hid_change = on_hid_change
         self._on_open_log = on_open_log
         self._on_set_low_alert = on_set_low_alert
         self._on_toggle_full_alert = on_toggle_full_alert
+        self._on_toggle_dpi_overlay = on_toggle_dpi_overlay
         self._pending_balloon: Optional[Tuple[str, str, bool]] = None
         self._hdevnotify: Optional[int] = None
         self._on_open = on_open
@@ -553,6 +559,10 @@ class WindowsTrayIcon:
             user32.AppendMenuW(dpi_sub, flags, self.ID_DPI_BASE + idx, label)
             if color is not None:
                 self._set_item_bitmap(dpi_sub, self.ID_DPI_BASE + idx, False, self._stage_bitmap(color, bitmaps))
+        if self._on_toggle_dpi_overlay is not None:
+            user32.AppendMenuW(dpi_sub, MF_SEPARATOR, 0, None)
+            flags = MF_STRING | (MF_CHECKED if spec.dpi_overlay else 0)
+            user32.AppendMenuW(dpi_sub, flags, self.ID_DPI_OVERLAY, "Show on screen")
         dpi_label = "DPI stage" + (f"\t{spec.dpi_summary}" if spec.dpi_summary else "")
         user32.AppendMenuW(menu, MF_POPUP, dpi_sub, dpi_label)
         if spec.active_color is not None:
@@ -607,6 +617,8 @@ class WindowsTrayIcon:
             self._on_exit()
         elif cmd == self.ID_OPEN_LOG and self._on_open_log is not None:
             self._on_open_log()
+        elif cmd == self.ID_DPI_OVERLAY and self._on_toggle_dpi_overlay is not None:
+            self._on_toggle_dpi_overlay()
         elif cmd == self.ID_FULL_ALERT and self._on_toggle_full_alert is not None:
             self._on_toggle_full_alert()
         elif cmd - self.ID_ALERT_BASE in self.ALERT_CHOICES and self._on_set_low_alert is not None:

@@ -34,6 +34,7 @@ from .protocol import (
     encode_live_setup,
     is_ack_for,
     is_dpi_stage_event,
+    parse_dpi_stage_event,
     is_frame_reply,
     is_light_mode_reply,
     is_light_write_ack,
@@ -598,7 +599,7 @@ class SagaProDevice:
 class LinkWatcher:
     """
     Waits for the reports the 2.4 GHz dongle sends on its own: link lost / back (fb 0a 00/01)
-    and DPI stage switched on the mouse (fb 08).
+    and DPI stage switched on the mouse (fb 08: `on_dpi_stage(stage, dpi)`, either may be None).
 
     It reads through a second handle to the vendor interface: Windows gives every open handle
     its own copy of each input report, so nothing the main handle does (it flushes its queue
@@ -607,7 +608,8 @@ class LinkWatcher:
     Callbacks run on the watcher thread.
     """
 
-    def __init__(self, on_link: Callable[[bool], None], on_dpi_stage: Optional[Callable[[], None]] = None) -> None:
+    def __init__(self, on_link: Callable[[bool], None],
+                 on_dpi_stage: Optional[Callable[[Optional[int], Optional[int]], None]] = None) -> None:
         self._on_link = on_link
         self._on_dpi_stage = on_dpi_stage
         self._lock = threading.Lock()
@@ -688,6 +690,6 @@ class LinkWatcher:
             if up is not None:
                 self._on_link(up)
             elif self._on_dpi_stage is not None and is_dpi_stage_event(report):
-                self._on_dpi_stage()
+                self._on_dpi_stage(*parse_dpi_stage_event(report))
         except Exception:
             pass               # a callback bug must not end the watcher

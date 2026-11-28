@@ -215,6 +215,19 @@ def is_dpi_stage_event(report: bytes) -> bool:
     return len(report) >= 2 and report[0] == EVENT_REPORT and report[1] == EVENT_DPI_STAGE
 
 
+def parse_dpi_stage_event(report: bytes) -> Tuple[Optional[int], Optional[int]]:
+    """fb 08 <stage> <DPI code, u16 little endian>: (stage index, DPI). Either is None when the
+    report does not carry a usable value (short report, stage or DPI out of range)."""
+    stage = report[2] if len(report) > 2 and report[2] < MAX_STAGES else None
+    dpi = None
+    if len(report) > 3:
+        code = report[3] | ((report[4] << 8) if len(report) > 4 else 0)
+        value = code_to_dpi(code)
+        if DPI_MIN <= value <= DPI_MAX:
+            dpi = value
+    return stage, dpi
+
+
 def parse_dpi_table(report: bytes) -> DpiTable:
     polling_code = report[2]
     polling_rate = CODE_TO_POLLING.get(polling_code, 1000)

@@ -600,6 +600,52 @@ class AppTests(unittest.TestCase):
         self.assertIsNotNone(kwargs.get("on_set_low_alert"))
         self.assertIsNotNone(kwargs.get("on_toggle_full_alert"))
 
+    # ---- on-screen DPI indicator ----
+
+    def offscreen_overlay(self, app: A.SagaProApp) -> None:
+        patcher = mock.patch("saga_pro.ui.dpi_overlay.work_area_at_pointer",
+                             lambda root: (-30000, -30000, -29000, -29000))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_dpi_button_shows_the_new_dpi_on_screen(self):
+        app = self.start(FakeMouse())
+        self.offscreen_overlay(app)
+        app._on_dpi_stage_event(2, 1600)                              # from the watcher thread
+        self.assertTrue(pump(app.root, 1, until=lambda: app.dpi_overlay.visible))
+        self.assertEqual(app.dpi_overlay.shown, (2, 1600))
+        # The re-read that follows says stage 2 (800 DPI) after all: the indicator follows the mouse
+        self.assertTrue(pump(app.root, 3, until=lambda: app.dpi_overlay.shown == (1, 800)))
+        self.assertTrue(pump(app.root, 4, until=lambda: not app.dpi_overlay.visible))   # gone by itself
+
+    def test_event_without_dpi_uses_the_stages_read(self):
+        app = self.start(FakeMouse())
+        self.offscreen_overlay(app)
+        app._dpi_button_pressed(3, None)
+        self.assertEqual(app.dpi_overlay.shown, (3, 3200))
+
+    def test_tray_dpi_choice_shows_on_screen(self):
+        app = self.start(FakeMouse())
+        self.offscreen_overlay(app)
+        app.quick_set_dpi_stage(0)
+        self.assertEqual(app.dpi_overlay.shown, (0, 400))
+        self.wait_idle(app)
+
+    def test_on_screen_dpi_can_be_switched_off(self):
+        app = self.start(FakeMouse())
+        self.offscreen_overlay(app)
+        self.assertTrue(app.dpi_overlay_var.get())
+        self.assertTrue(app._build_tray_menu_spec().dpi_overlay)
+        app.toggle_dpi_overlay()                                      # tray menu or the window's label
+        self.assertFalse(app.dpi_overlay_var.get())
+        self.assertFalse(app._build_tray_menu_spec().dpi_overlay)
+        app._dpi_button_pressed(2, 1600)
+        self.assertFalse(app.dpi_overlay.visible)
+        app.dpi_overlay_var.set(True)                                 # the switch in the window
+        app._on_dpi_overlay_switch()
+        self.assertTrue(app.settings.get("dpi_overlay"))
+        self.assertIsNotNone(A.WindowsTrayIcon.call_args.kwargs.get("on_toggle_dpi_overlay"))
+
     # ---- diagnostics log and self-repairs ----
 
     def start_log(self) -> str:

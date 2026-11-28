@@ -12,6 +12,7 @@ A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for
 - **Save to mouse**: settings stay in the mouse's own memory, even with the app closed.
 - **Tray battery icon**: battery % at a glance; right-click to switch DPI or polling rate.
 - **Battery estimates**: time left and time to full charge, learned from how you use the mouse.
+- **On-screen DPI**: the new DPI pops up for a moment when you press the DPI button on the mouse.
 - **Battery notifications**: when the battery drops to 5, 10 or 15 % (your choice, or off) and when it is fully charged.
 - **Sleep-aware**: shows when the mouse sleeps, without waking it or draining its battery.
 - **Lightweight**: nothing to install but Python, about 55 MB of memory, no CPU while in the tray.
@@ -35,6 +36,9 @@ The window and the tray tooltip show how long the battery lasts and, while charg
 - **Time left** is the average speed the battery went down over the last two weeks, on the clock: time asleep counts too, so "~3 days" means three days of your normal use. Until there is enough data (a few percent) it shows HyperX's rating, marked *(rated)*: up to 90 h at 1000 Hz, 30 h at 4000 Hz.
 - **Time to full** follows the speed of the charge going on now, slower above 80 % like every lithium battery, and gets more precise with each full charge.
 
+### On-screen DPI
+When the DPI stage changes, the new DPI shows for a moment at the bottom of the screen you are on: the number, the stage and its LED color. It never takes the keyboard away from a game and clicks go through it. It appears when you press the DPI button on the mouse or pick a stage from the tray menu. Switch it off with **Show on screen** at the top of the DPI stages (or in the tray menu under **DPI stage**). It shows over windowed and borderless games, not over exclusive full screen.
+
 ### Battery notifications
 A Windows notification tells you when the battery drops to the level you chose, and when the mouse is fully charged. Choose with the **Alert at 10%** button under the battery (or right-click the tray icon -> **Battery alerts**): 5, 10 or 15 %, or no low-battery alert, and switch the fully-charged one on or off. The low-battery one comes once per discharge: again only after a charge, or after the battery went back up a few percent. The choice is kept in `%APPDATA%\PulsefireSagaProControl\settings.json`. Notifications follow Windows' own settings, so *Do not disturb* silences them too.
 
@@ -53,11 +57,11 @@ Some problems are also fixed on the spot, and written to the log: a window that 
 | `saga_pro/diagnostics.py` | Diagnostics log (tray menu > Open log) |
 | `saga_pro/lighting.py` | Lighting effects, presets and their storage |
 | `saga_pro/mouse_memory.py` | Remembers what was last sent to / saved on the mouse |
-| `saga_pro/settings.py` | App preferences (battery notifications) |
+| `saga_pro/settings.py` | App preferences (battery notifications, on-screen DPI) |
 | `saga_pro/shortcut.py` | Shortcuts with the app icon (app folder and Start menu) |
 | `saga_pro/version.py` | App version number |
 | `saga_pro/device/` | Talking to the mouse: Windows HID driver (`hid_win32.py`) and Saga Pro protocol (`protocol.py`) |
-| `saga_pro/ui/` | The look: widgets, theme, color picker, Lighting page, tray icon, icons and the pure-Python rasterizer (`gfx.py`) |
+| `saga_pro/ui/` | The look: widgets, theme, color picker, Lighting page, tray icon, on-screen DPI, icons and the pure-Python rasterizer (`gfx.py`) |
 | `assets/` | App icon and the mouse pictures (one per display scale) |
 | `tests/` | Unit and performance tests (no mouse needed) |
 | `tools/` | Icon generator, release-notes check, live check against a connected mouse |

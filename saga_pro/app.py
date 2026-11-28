@@ -30,6 +30,7 @@ from .ui.color_picker import open_color_popover
 from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
 from .lighting import (LightingConfig, Preset, color_at, frames_for, load_config, loop_seconds,
                       save_config)
+from .ui.dpi_overlay import DpiOverlay
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from .battery_alerts import BatteryAlerts
 from .battery_estimate import BatteryHistory
@@ -481,6 +482,8 @@ class SagaProApp:
         self.active_stage_var = tk.IntVar(value=0)
         self.polling_var = tk.IntVar(value=1000)
         self.startup_var = tk.BooleanVar(value=is_startup_enabled())
+        self.dpi_overlay_var = tk.BooleanVar(value=self.settings.get("dpi_overlay"))
+        self.dpi_overlay = DpiOverlay(self.root, self.ui)
         self.page_var = tk.IntVar(value=PAGE_DASHBOARD)
         self.stage_rows: List[StageRow] = []
 
@@ -505,11 +508,19 @@ class SagaProApp:
             on_open_log=lambda: self._call_soon(self.open_log),
             on_set_low_alert=lambda pct: self._call_soon(lambda: self.set_low_alert(pct)),
             on_toggle_full_alert=lambda: self._call_soon(self.toggle_full_alert),
+            on_toggle_dpi_overlay=lambda: self._call_soon(self.toggle_dpi_overlay),
         )
         self.tray.start()
+        self.root.after(1000, self._prepare_overlay)
 
         self.refresh_async()
         self._schedule_poll()
+
+    def _prepare_overlay(self) -> None:
+        try:
+            self.dpi_overlay.prepare()
+        except Exception as exc:
+            diagnostics.log_exception("Preparing the on-screen DPI indicator failed", exc)
 
     # ---- window ---------------------------------------------------------------
 
@@ -692,6 +703,17 @@ class SagaProApp:
         make_label(hdr, ui, "DPI STAGES", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         make_label(hdr, ui, f"{DPI_MIN} – {DPI_MAX:,}", "tiny", theme.MUTED, theme.SURFACE).pack(
             side="left", padx=(px(8), 0))
+        # On-screen indicator when the stage changes (DPI button on the mouse, tray menu)
+        osd = Toggle(hdr, ui, self.dpi_overlay_var, self._on_dpi_overlay_switch, width=26, height=14,
+                     bg=theme.SURFACE)
+        osd.pack(side="left", padx=(px(18), 0))
+        osd_lbl = make_label(hdr, ui, "Show on screen", "tiny", theme.TEXT_2, theme.SURFACE, cursor="hand2")
+        osd_lbl.pack(side="left", padx=(px(6), 0))
+        osd_lbl.bind("<Button-1>", lambda e: self.toggle_dpi_overlay())
+        tip = ("When the DPI stage changes (DPI button on the mouse, tray menu), show the new DPI "
+               "for a moment at the bottom of the screen.")
+        Tooltip(osd, ui, lambda: tip)
+        Tooltip(osd_lbl, ui, lambda: tip)
         for val in (3200, 1600, 800, 400):
             Button(hdr, ui, str(val), lambda v=val: self._apply_preset_to_active(v), variant="chip",
                    width=44, height=24, radius=6, bg=theme.SURFACE).pack(side="right", padx=(px(4), 0))
@@ -1332,19 +1354,62 @@ class SagaProApp:
     # ---- link events of the 2.4 GHz dongle ------------------------------------------------
 
     def _watch_link(self, info) -> None:
-        """Listen for the dongle's link events (wireless only: the cable has no radio link)."""
-        if info.is_wired:
-            self.link_watcher.watch(None)
-        else:
-            self.link_watcher.watch(info.path, info.in_len)
+        """Listen for the mouse's own reports: the dongle's link events, and the DPI button
+        (the cable has no radio link, but the DPI button may report through it too)."""
+        self.link_watcher.watch(info.path, info.in_len)
 
     def _on_link_event(self, up: bool) -> None:
         """Watcher thread: the radio link went down or came back."""
         self._call_soon(lambda: self._link_changed(up))
 
-    def _on_dpi_stage_event(self) -> None:
-        """Watcher thread: the DPI button on the mouse switched the stage."""
-        self._call_soon(lambda: self.root.after(DPI_EVENT_DELAY_MS, lambda: self.refresh_async(silent=True)))
+    def _on_dpi_stage_event(self, stage: Optional[int] = None, dpi: Optional[int] = None) -> None:
+        """Watcher thread: the DPI button on the mouse switched the stage (to `stage`, `dpi` DPI,
+        when the report says)."""
+        self._call_soon(lambda: self._dpi_button_pressed(stage, dpi))
+
+    def _dpi_button_pressed(self, stage: Optional[int], dpi: Optional[int]) -> None:
+        if stage is not None:
+            self._show_dpi_overlay(stage, dpi)
+        self.root.after(DPI_EVENT_DELAY_MS, lambda: self.refresh_async(silent=True))
+
+    # ---- on-screen DPI indicator --------------------------------------------------------
+
+    def _overlay_stages(self, stage: int) -> Tuple[object, List[Tuple[int, object]]]:
+        """(color of `stage`, (index, color) of the enabled stages) from the last table read."""
+        with self.state_lock:
+            table = self.dpi_table
+        if table is None or not (0 <= stage < len(table.stages)):
+            return theme.ACCENT, []
+        enabled = [(i, s.color) for i, s in enumerate(table.stages) if s.enabled or i == stage]
+        return table.stages[stage].color, enabled
+
+    def _show_dpi_overlay(self, stage: int, dpi: Optional[int] = None) -> None:
+        if not self.settings.get("dpi_overlay"):
+            return
+        color, stages = self._overlay_stages(stage)
+        if dpi is None:
+            with self.state_lock:
+                table = self.dpi_table
+            if table is None or not (0 <= stage < len(table.stages)):
+                return                      # nothing to show yet: the re-read will tell
+            dpi = table.stages[stage].dpi
+        try:
+            self.dpi_overlay.show(stage, dpi, color, stages)
+        except Exception as exc:
+            diagnostics.log_exception("On-screen DPI indicator failed", exc)
+
+    def _on_dpi_overlay_switch(self) -> None:
+        if bool(self.dpi_overlay_var.get()) != self.settings.get("dpi_overlay"):
+            self.toggle_dpi_overlay()
+
+    def toggle_dpi_overlay(self) -> None:
+        on = not self.settings.get("dpi_overlay")
+        self.settings.set("dpi_overlay", on)
+        self.dpi_overlay_var.set(on)
+        if not on:
+            self.dpi_overlay.hide()
+        self._set_status("DPI changes show on screen." if on else "DPI changes no longer show on screen.",
+                         kind="ok")
 
     def _call_soon(self, fn: Callable[[], None]) -> None:
         if self._exiting:
@@ -1473,6 +1538,8 @@ class SagaProApp:
             self.tray.update(None, False, False, "Pulsefire Saga Pro · Disconnected")
 
         if table is not None and connected:
+            color, stages = self._overlay_stages(table.active_stage)
+            self.dpi_overlay.update_if_shown(table.active_stage, table.active_dpi, color, stages)
             self.dpi_tile.set(f"{table.active_dpi}", f"DPI · Stage {table.active_stage + 1}")
             self.hz_tile.set(f"{table.polling_rate}", "Hz polling")
         else:
@@ -1588,6 +1655,7 @@ class SagaProApp:
             stages[stage_idx].enabled = True
             new_table = DpiTable(polling_rate=table.polling_rate, active_stage=stage_idx, stages=stages)
             self._start_dpi_write(new_table, True)
+            self._show_dpi_overlay(stage_idx)
 
     def quick_set_polling(self, rate: int) -> None:
         with self.state_lock:
@@ -1641,6 +1709,7 @@ class SagaProApp:
             active_color=active_color,
             low_alert=self.settings.get("low_battery_alert"),
             full_alert=self.settings.get("full_charge_alert"),
+            dpi_overlay=self.settings.get("dpi_overlay"),
         )
 
     def show_window(self, refresh: bool = True) -> None:
@@ -1733,6 +1802,7 @@ class SagaProApp:
         with self._light_cv:
             self._light_cv.notify_all()
         self.link_watcher.stop()
+        self.dpi_overlay.destroy()
         self.tray.stop()
         self.device.close()
         self.root.destroy()

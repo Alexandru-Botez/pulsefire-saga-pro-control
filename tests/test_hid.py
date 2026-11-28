@@ -81,8 +81,8 @@ class LinkWatcherTests(unittest.TestCase):
             self.events.append(("link", up))
             self.got.set()
 
-        def on_dpi():
-            self.events.append(("dpi",))
+        def on_dpi(stage, dpi):
+            self.events.append(("dpi", stage, dpi))
             self.got.set()
 
         self.watcher = H.LinkWatcher(on_link, on_dpi)
@@ -104,9 +104,10 @@ class LinkWatcherTests(unittest.TestCase):
         self.dongle.send("fb 0a 00")             # link lost
         self.dongle.send("51 02 64")             # some reply: ignored
         self.dongle.send("fb 0a 01")             # link back
-        self.dongle.send("fb 08 02")             # DPI button
-        self.wait_for(3)
-        self.assertEqual(self.events, [("link", False), ("link", True), ("dpi",)])
+        self.dongle.send("fb 08 02 3f 00")       # DPI button: stage 3, 3200 DPI
+        self.dongle.send("fb 08 04 07 02")       # stage 5, 26000 DPI (code 0x0207)
+        self.wait_for(4)
+        self.assertEqual(self.events, [("link", False), ("link", True), ("dpi", 2, 3200), ("dpi", 4, 26000)])
 
     def test_waiting_costs_no_cpu_and_stop_is_quick(self):
         self.assertTrue(self.watcher.watch(self.dongle.path))
