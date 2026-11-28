@@ -3,7 +3,7 @@
 A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for the **HyperX Pulsefire Saga Pro** (`VID 0x03F0`, wired `0x04BF` & 2.4 GHz wireless `0x06BF`).
 
 ## Features
-- **"Crimson Core" dark interface**: rounded cards, battery ring gauge, segmented polling-rate control, per-stage LED color, log-scale DPI sliders, dark Windows title bar. Everything is anti-aliased and scales with Windows display scaling (100–300 %).
+- **"Crimson Core" dark interface**: a two-column dashboard that fits on one screen without scrolling (battery, polling rate and startup on the left; DPI stages and the apply buttons on the right), rounded cards, battery ring gauge, segmented polling-rate control, per-stage LED color, log-scale DPI sliders, dark Windows title bar. Everything is anti-aliased and scales with Windows display scaling (100–300 %).
 - **App icon in the title bar and taskbar** (own taskbar identity, so it no longer shows the Python/Tk icon).
 - **Live system tray battery percentage**: large pixel-crisp digits that fill the tray icon, styled like the Windows tray icons (white on a dark taskbar, black on a light one, switching automatically with the Windows theme; red when low, blue while charging, grey "zZ" when asleep, grey dash when disconnected). Rendered at the exact tray size for your scaling. Hover tooltip shows battery %, charging status, active DPI, polling rate and connection.
 - **DPI Control**: Up to 5 customizable stages (200–26,000 DPI in steps of 50) with indicator LED colors and quick presets. Sliders, mouse wheel and arrow keys all work.
@@ -17,7 +17,7 @@ Double-click **`PulsefireSagaPro.pyw`** (opens the settings window and adds the 
 
 Closing the settings window (`X`) keeps the battery icon running in the system tray. Right-click the tray icon and choose **Exit** to close completely.
 
-To start minimized in the tray when Windows boots, switch on **Start minimized with Windows** at the bottom of the window (or right-click the tray icon -> **Start with Windows**).
+To start minimized in the tray when Windows boots, switch on **Start minimized with Windows** at the bottom left of the window (or right-click the tray icon -> **Start with Windows**).
 
 Want a desktop shortcut? Create a shortcut to `PulsefireSagaPro.pyw` and pick `assets/app.ico` as its icon (Properties -> Change Icon).
 

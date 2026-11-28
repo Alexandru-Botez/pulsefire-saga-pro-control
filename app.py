@@ -58,9 +58,17 @@ RUN_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_REG_VALUE = "PulsefireSagaProControl"
 POLL_INTERVAL_MS = 30000  # 30s battery & connection refresh
 
-CONTENT_WIDTH = 520       # 96-DPI pixels; scaled with the display
+# Two-column dashboard (96-DPI pixels; scaled with the display):
+# left = battery, polling rate, startup · right = DPI stages and the apply buttons.
+LEFT_WIDTH = 300
+RIGHT_WIDTH = 580
+COLUMN_GAP = 16
+CONTENT_WIDTH = LEFT_WIDTH + COLUMN_GAP + RIGHT_WIDTH
 CARD_PAD_X = 20
-INNER_WIDTH = CONTENT_WIDTH - 2 * CARD_PAD_X
+LEFT_INNER_WIDTH = LEFT_WIDTH - 2 * CARD_PAD_X
+INNER_WIDTH = RIGHT_WIDTH - 2 * CARD_PAD_X   # DPI stage rows
+RING_SIZE = 96
+SECTION_GAP = 12
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
 DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
@@ -351,11 +359,46 @@ class SagaProApp:
     def _build_ui(self) -> None:
         ui, px = self.ui, self.ui.px
         outer = tk.Frame(self.root, bg=theme.BG, padx=px(20))
-        outer.pack(fill="both", expand=True, pady=(px(14), px(16)))
+        outer.pack(fill="both", expand=True, pady=(px(14), px(14)))
 
-        # Header: logo, product name, connection chip
-        hdr = tk.Frame(outer, bg=theme.BG)
-        hdr.pack(fill="x", pady=(0, px(12)))
+        self._build_header(outer)
+
+        # Two columns. Row 0 holds the main cards, row 1 the bottom bars, so both
+        # columns always end on the same line whatever the cards' exact heights.
+        cols = tk.Frame(outer, bg=theme.BG)
+        cols.pack(fill="x")
+        cols.grid_rowconfigure(0, weight=1)
+
+        left = tk.Frame(cols, bg=theme.BG)
+        left.grid(row=0, column=0, sticky="ns")
+        self._build_battery_card(left).pack(side="top")
+        # Packed from the bottom: any height difference with the DPI card becomes
+        # space between the two left cards instead of a gap under the column.
+        self._build_polling_card(left).pack(side="bottom")
+
+        right = tk.Frame(cols, bg=theme.BG)
+        right.grid(row=0, column=1, sticky="n", padx=(px(COLUMN_GAP), 0))
+        self._build_dpi_card(right).pack()
+
+        self._build_startup_bar(cols).grid(row=1, column=0, sticky="s", pady=(px(SECTION_GAP), 0))
+        self._build_actions(cols).grid(row=1, column=1, sticky="s", padx=(px(COLUMN_GAP), 0),
+                                       pady=(px(SECTION_GAP), 0))
+
+        # Footer: status line across the whole window
+        footer = tk.Frame(outer, bg=theme.BG)
+        footer.pack(fill="x", pady=(px(10), 0))
+        self.status_icon = make_label(footer, ui, "", "icon_small", theme.MUTED, theme.BG)
+        self.status_icon.pack(side="left", padx=(0, px(6)))
+        self.status_text = make_label(footer, ui, "", "tiny", theme.MUTED, theme.BG, justify="left", anchor="w",
+                                      wraplength=px(CONTENT_WIDTH - 24))
+        self.status_text.pack(side="left", fill="x")
+        self._set_status("Closing this window keeps the tray icon running.")
+
+    def _build_header(self, parent: tk.Widget) -> None:
+        """Logo and product name on the left; refresh button and connection chip on the right."""
+        ui, px = self.ui, self.ui.px
+        hdr = tk.Frame(parent, bg=theme.BG)
+        hdr.pack(fill="x", pady=(0, px(SECTION_GAP)))
         logo_px = px(36)
         self._logo = ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
         tk.Label(hdr, image=self._logo, bg=theme.BG, bd=0).pack(side="left")
@@ -363,85 +406,95 @@ class SagaProApp:
         titles.pack(side="left", padx=(px(12), 0))
         make_label(titles, ui, "PULSEFIRE SAGA PRO", "title", theme.TEXT, theme.BG).pack(anchor="w")
         make_label(titles, ui, "HyperX wireless gaming mouse", "subtitle", theme.MUTED, theme.BG).pack(anchor="w")
+        self.refresh_btn = Button(hdr, ui, ui.icon("refresh"), self.refresh_async, variant="icon",
+                                  width=32, height=32, radius=8, bg=theme.BG)
+        self.refresh_btn.pack(side="right")
         self.conn_chip = StatusChip(hdr, ui, "Connecting...", theme.MUTED)
-        self.conn_chip.pack(side="right")
+        self.conn_chip.pack(side="right", padx=(0, px(8)))
 
-        # Battery hero
-        hero = Card(outer, ui, CONTENT_WIDTH, padx=CARD_PAD_X, pady=18)
-        hero.pack(fill="x", pady=(0, px(12)))
-        body = hero.body
-        self.ring = BatteryRing(body, ui, 96)
+    def _build_battery_card(self, parent: tk.Widget) -> Card:
+        """Battery ring with charge state, plus active DPI and polling rate tiles."""
+        ui, px = self.ui, self.ui.px
+        card = Card(parent, ui, LEFT_WIDTH, padx=CARD_PAD_X, pady=18)
+        top = tk.Frame(card.body, bg=theme.SURFACE)
+        top.pack(fill="x")
+        self.ring = BatteryRing(top, ui, RING_SIZE)
         self.ring.pack(side="left")
-        self.refresh_btn = Button(body, ui, ui.icon("refresh"), self.refresh_async, variant="icon",
-                                  width=36, height=36, bg=theme.SURFACE)
-        self.refresh_btn.pack(side="right", anchor="n")
-        mid = tk.Frame(body, bg=theme.SURFACE)
-        mid.pack(side="left", fill="both", expand=True, padx=(px(20), px(8)))
+        text_gap = 16
+        holder = tk.Frame(top, bg=theme.SURFACE)
+        holder.pack(side="left", fill="both", expand=True, padx=(px(text_gap), 0))
+        mid = tk.Frame(holder, bg=theme.SURFACE)
+        mid.pack(expand=True, anchor="w")  # centered on the ring, left aligned
         self.state_label = make_label(mid, ui, "Searching...", "state", theme.TEXT, theme.SURFACE, anchor="w")
-        self.state_label.pack(anchor="w", pady=(px(4), 0))
+        self.state_label.pack(anchor="w")
         self.detail_label = make_label(mid, ui, "Waiting for mouse...", "small", theme.MUTED, theme.SURFACE,
-                                       anchor="w")
-        self.detail_label.pack(anchor="w", pady=(px(2), 0))
-        tiles = tk.Frame(mid, bg=theme.SURFACE)
-        tiles.pack(anchor="w", pady=(px(10), 0))
-        self.dpi_tile = StatTile(tiles, ui, "--", "DPI")
+                                       anchor="w", justify="left",
+                                       wraplength=px(LEFT_INNER_WIDTH - RING_SIZE - text_gap))
+        self.detail_label.pack(anchor="w", pady=(px(4), 0))
+
+        tile_gap = 8
+        tile_w = (LEFT_INNER_WIDTH - tile_gap) // 2
+        tiles = tk.Frame(card.body, bg=theme.SURFACE)
+        tiles.pack(fill="x", pady=(px(14), 0))
+        self.dpi_tile = StatTile(tiles, ui, "--", "DPI", width=tile_w)
         self.dpi_tile.pack(side="left")
-        self.hz_tile = StatTile(tiles, ui, "--", "Hz polling")
-        self.hz_tile.pack(side="left", padx=(px(8), 0))
+        self.hz_tile = StatTile(tiles, ui, "--", "Hz polling", width=tile_w)
+        self.hz_tile.pack(side="right")
+        return card
 
-        # Polling rate
-        poll = Card(outer, ui, CONTENT_WIDTH, padx=CARD_PAD_X, pady=16)
-        poll.pack(fill="x", pady=(0, px(12)))
-        poll_hdr = tk.Frame(poll.body, bg=theme.SURFACE)
-        poll_hdr.pack(fill="x", pady=(0, px(10)))
-        make_label(poll_hdr, ui, "POLLING RATE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        make_label(poll_hdr, ui, "HZ", "label", theme.MUTED, theme.SURFACE).pack(side="right")
-        self.polling_seg = Segmented(poll.body, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES],
-                                     self.polling_var, lambda _v: None, width=INNER_WIDTH)
+    def _build_polling_card(self, parent: tk.Widget) -> Card:
+        ui, px = self.ui, self.ui.px
+        card = Card(parent, ui, LEFT_WIDTH, padx=CARD_PAD_X, pady=16)
+        hdr = tk.Frame(card.body, bg=theme.SURFACE)
+        hdr.pack(fill="x", pady=(0, px(10)))
+        make_label(hdr, ui, "POLLING RATE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(hdr, ui, "HZ", "label", theme.MUTED, theme.SURFACE).pack(side="right")
+        self.polling_seg = Segmented(card.body, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES],
+                                     self.polling_var, lambda _v: None, width=LEFT_INNER_WIDTH)
         self.polling_seg.pack(anchor="w")
+        return card
 
-        # DPI stages
-        dpi = Card(outer, ui, CONTENT_WIDTH, padx=CARD_PAD_X, pady=16)
-        dpi.pack(fill="x", pady=(0, px(12)))
-        dpi_hdr = tk.Frame(dpi.body, bg=theme.SURFACE)
-        dpi_hdr.pack(fill="x", pady=(0, px(6)))
-        make_label(dpi_hdr, ui, "DPI STAGES", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        make_label(dpi_hdr, ui, f"{DPI_MIN} – {DPI_MAX:,}", "tiny", theme.MUTED, theme.SURFACE).pack(
+    def _build_dpi_card(self, parent: tk.Widget) -> Card:
+        ui, px = self.ui, self.ui.px
+        card = Card(parent, ui, RIGHT_WIDTH, padx=CARD_PAD_X, pady=16)
+        hdr = tk.Frame(card.body, bg=theme.SURFACE)
+        hdr.pack(fill="x", pady=(0, px(6)))
+        make_label(hdr, ui, "DPI STAGES", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(hdr, ui, f"{DPI_MIN} – {DPI_MAX:,}", "tiny", theme.MUTED, theme.SURFACE).pack(
             side="left", padx=(px(8), 0))
         for val in (3200, 1600, 800, 400):
-            Button(dpi_hdr, ui, str(val), lambda v=val: self._apply_preset_to_active(v), variant="chip",
+            Button(hdr, ui, str(val), lambda v=val: self._apply_preset_to_active(v), variant="chip",
                    width=44, height=24, radius=6, bg=theme.SURFACE).pack(side="right", padx=(px(4), 0))
-        make_label(dpi_hdr, ui, "Quick set", "tiny", theme.MUTED, theme.SURFACE).pack(side="right", padx=(0, px(4)))
+        make_label(hdr, ui, "Quick set", "tiny", theme.MUTED, theme.SURFACE).pack(side="right", padx=(0, px(4)))
         for i in range(MAX_STAGES):
-            self.stage_rows.append(StageRow(self, dpi.body, ui, i))
+            self.stage_rows.append(StageRow(self, card.body, ui, i))
         self.set_active_stage(0, enable=False)
+        return card
 
-        # Actions
-        actions = tk.Frame(outer, bg=theme.BG)
-        actions.pack(fill="x", pady=(px(2), px(12)))
+    def _build_startup_bar(self, parent: tk.Widget) -> Card:
+        """'Start minimized with Windows' switch, sized to line up with the action buttons."""
+        ui, px = self.ui, self.ui.px
+        card = Card(parent, ui, LEFT_WIDTH, padx=16, pady=11, radius=10)
+        Toggle(card.body, ui, self.startup_var, self._on_startup_checkbox, width=30, height=16,
+               bg=theme.SURFACE).pack(side="left")
+        lbl = make_label(card.body, ui, "Start minimized with Windows", "small", theme.TEXT_2, theme.SURFACE,
+                         cursor="hand2")
+        lbl.pack(side="left", padx=(px(10), 0))
+        lbl.bind("<Button-1>", lambda e: (self.startup_var.set(not self.startup_var.get()),
+                                          self._on_startup_checkbox()))
+        return card
+
+    def _build_actions(self, parent: tk.Widget) -> tk.Frame:
+        ui, px = self.ui, self.ui.px
+        actions = tk.Frame(parent, bg=theme.BG)
+        live_w, gap = 200, 10
         self.apply_live_btn = Button(actions, ui, "Apply live", lambda: self.apply_settings_async(save_onboard=False),
-                                     variant="secondary", width=212, height=40)
+                                     variant="secondary", width=live_w, height=40)
         self.apply_live_btn.pack(side="left")
         self.save_btn = Button(actions, ui, "Save to mouse", lambda: self.apply_settings_async(save_onboard=True),
-                               variant="primary", width=CONTENT_WIDTH - 212 - 10, height=40)
-        self.save_btn.pack(side="right")
-
-        # Footer: startup switch + status
-        footer = tk.Frame(outer, bg=theme.BG)
-        footer.pack(fill="x")
-        Toggle(footer, ui, self.startup_var, self._on_startup_checkbox, width=30, height=16, bg=theme.BG).pack(
-            side="left")
-        startup_lbl = make_label(footer, ui, "Start minimized with Windows", "small", theme.MUTED, theme.BG,
-                                 cursor="hand2")
-        startup_lbl.pack(side="left", padx=(px(8), 0))
-        startup_lbl.bind("<Button-1>", lambda e: (self.startup_var.set(not self.startup_var.get()),
-                                                  self._on_startup_checkbox()))
-        self.status_text = make_label(footer, ui, "", "tiny", theme.MUTED, theme.BG, justify="right",
-                                      wraplength=px(250))
-        self.status_text.pack(side="right")
-        self.status_icon = make_label(footer, ui, "", "icon_small", theme.MUTED, theme.BG)
-        self.status_icon.pack(side="right", padx=(0, px(6)))
-        self._set_status("Closing this window keeps the tray icon running.")
+                               variant="primary", width=RIGHT_WIDTH - live_w - gap, height=40)
+        self.save_btn.pack(side="left", padx=(px(gap), 0))
+        return actions
 
     # ---- UI events ----------------------------------------------------------------
 
