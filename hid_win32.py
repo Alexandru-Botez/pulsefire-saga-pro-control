@@ -35,6 +35,7 @@ from protocol import (
     is_ack_for,
     is_frame_reply,
     is_light_mode_reply,
+    is_light_write_ack,
     is_reply_for,
     parse_battery,
     parse_brightness,
@@ -500,20 +501,40 @@ class SagaProDevice:
             mode, speed = parse_light_mode(mode_rep)
             return LightingState(mode=mode, speed=speed, brightness=parse_brightness(bri_rep))
 
-    def write_brightness(self, percent: int, slot: int = LIVE_SLOT) -> None:
+    def _execute_light(self, cmd: Tuple[int, int], packet: bytes, timeout_s: float = 0.6,
+                       attempts: int = 2) -> None:
+        """Send a lighting write and wait for its ACK. Any lighting-write ACK counts, because the
+        saved slot's ACKs carry a stale command ID (see is_light_write_ack); the status is still
+        checked. Resent once if nothing comes back: these writes can safely be repeated."""
         with self._lock:
-            self._execute(Command.BRIGHTNESS_WRITE, encode_brightness(percent, slot))
+            for _ in range(attempts):
+                self.ensure_connected()
+                hid.HidD_FlushQueue(self._handle)
+                self._write(packet)
+                deadline = time.monotonic() + timeout_s
+                while True:
+                    left_ms = int((deadline - time.monotonic()) * 1000)
+                    if left_ms <= 0:
+                        break
+                    rep = self._read(min(left_ms, 250))
+                    if rep is not None and is_light_write_ack(rep):
+                        status = rep[ACK_STATUS_OFFSET]
+                        if status != 0:
+                            raise HidError(f"Mouse rejected command {cmd[0]:02X} {cmd[1]:02X} (status 0x{status:02X})")
+                        return
+            raise NoReplyError(f"No ACK for command {cmd[0]:02X} {cmd[1]:02X}")
+
+    def write_brightness(self, percent: int, slot: int = LIVE_SLOT) -> None:
+        self._execute_light(Command.BRIGHTNESS_WRITE, encode_brightness(percent, slot))
 
     def lights_off(self, slot: int = LIVE_SLOT) -> None:
-        with self._lock:
-            self._execute(Command.LIGHT_MODE_WRITE, encode_light_mode(LIGHT_MODE_OFF, slot))
+        self._execute_light(Command.LIGHT_MODE_WRITE, encode_light_mode(LIGHT_MODE_OFF, slot))
 
     def _send_frame(self, index: int, color: Tuple[int, int, int]) -> None:
         """Write one frame. The ACK confirms it; the mouse's own 45 04 reply (which now and then
         never comes, even wired) is awaited briefly for pacing: over 2.4 GHz the dongle ACKs at
         once, and sending the next frame before the mouse has taken this one drops frames."""
         packet = encode_frame(index, color)
-        cmd = Command.FRAME_DATA
         for _ in range(3):
             hid.HidD_FlushQueue(self._handle)
             self._write(packet)
@@ -528,7 +549,7 @@ class SagaProDevice:
                     continue
                 if is_frame_reply(rep, index):
                     return
-                if is_ack_for(rep, cmd):
+                if is_light_write_ack(rep):
                     if rep[ACK_STATUS_OFFSET] != 0:
                         raise HidError(f"Mouse rejected frame {index} (status 0x{rep[ACK_STATUS_OFFSET]:02X})")
                     acked = True
@@ -541,12 +562,12 @@ class SagaProDevice:
                       progress: Optional[Callable[[float], None]] = None) -> None:
         """Upload one loop of colors and make the slot play it (frame light mode)."""
         with self._lock:
-            self._execute(Command.FRAMES_HEADER, encode_frames_header(len(frames), slot))
+            self._execute_light(Command.FRAMES_HEADER, encode_frames_header(len(frames), slot))
             for i, color in enumerate(frames):
                 self._send_frame(i, color)
                 if progress is not None:
                     progress((i + 1) / len(frames))
-            self._execute(Command.LIGHT_MODE_WRITE, encode_light_mode(LIGHT_MODE_FRAMES, slot, speed))
+            self._execute_light(Command.LIGHT_MODE_WRITE, encode_light_mode(LIGHT_MODE_FRAMES, slot, speed))
 
     def send_live_color(self, color: Tuple[int, int, int]) -> None:
         """Preview color shown over the stored effect for ~1.5 s; resend to keep it.

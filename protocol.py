@@ -57,11 +57,15 @@ class Command:
 # one loop of an effect, uploads it frame by frame (44 03 header, 44 04 per frame), then
 # switches the slot to frame light (42 02). Slot 0 is live, slot 1 survives power cycles.
 # Mode 0 turns the LED off. 44 02 sets a live color that holds ~1.5 s unless resent.
+# Reads (40 02, 42 03) ignore the slot and always return the live values, so a write to the
+# saved slot cannot be read back.
 LIGHT_MODE_OFF = 0x00
 LIGHT_MODE_COLOR_CYCLE = 0x04   # firmware rainbow (factory default)
 LIGHT_MODE_FRAMES = 0x06
 MAX_FRAMES = 80                 # loop length NGENUITY uploads; the firmware plays it as is
 LIGHT_REPLY_IDS = (0x41, 0x43)  # the Saga Pro answers 42 03 with report 41 (the Haste 2 with 43)
+LIGHT_WRITE_COMMANDS = (Command.BRIGHTNESS_WRITE, Command.LIGHT_MODE_WRITE, Command.FRAMES_HEADER,
+                        Command.FRAME_DATA)
 
 
 POLLING_TO_CODE = {
@@ -151,6 +155,14 @@ def is_ack_for(report: bytes, cmd: Tuple[int, int]) -> bool:
         and report[ACK_CMD_OFFSET] == cmd[0]
         and report[ACK_CMD_OFFSET + 1] == cmd[1]
     )
+
+
+def is_light_write_ack(report: bytes) -> bool:
+    """ACK of any lighting write (brightness, mode, frame header, frame). Writes to the saved
+    slot are ACKed with the ID of the previous saved-slot write (the Saga Pro answers a frame
+    with "42 02", the following 42 02 with "44 04"), so for those only the status can be trusted.
+    The live-color ACKs (44 01 / 44 02, sent ~15 times a second while previewing) never count."""
+    return any(is_ack_for(report, cmd) for cmd in LIGHT_WRITE_COMMANDS)
 
 
 def is_reply_for(report: bytes, cmd: Tuple[int, int]) -> bool:
