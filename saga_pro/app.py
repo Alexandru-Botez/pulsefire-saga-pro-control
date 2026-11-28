@@ -31,7 +31,9 @@ from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, Link
 from .lighting import (LightingConfig, Preset, color_at, frames_for, load_config, loop_seconds,
                       save_config)
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
+from .battery_alerts import BatteryAlerts
 from .battery_estimate import BatteryHistory
+from .settings import LOW_ALERT_CHOICES, Settings
 from .mouse_memory import MouseMemory, fingerprint
 from .shortcut import ensure_shortcuts, pythonw_exe
 from .device.protocol import (
@@ -63,6 +65,7 @@ from .ui.widgets import (
     ColorDot,
     LogSlider,
     NumberField,
+    PopupMenu,
     RadioDot,
     Segmented,
     StatTile,
@@ -431,6 +434,10 @@ class SagaProApp:
         self.memory = MouseMemory()
         # Battery readings over time, for "time left" and "full in" (battery_estimate.py)
         self.battery_history = BatteryHistory()
+        # Low-battery / fully-charged notifications (battery_alerts.py), chosen in settings.json
+        self.settings = Settings()
+        self.battery_alerts = BatteryAlerts()
+        self._alert_menu: Optional[PopupMenu] = None
         self._dpi_writing = False
         self._ui_loaded_src: Optional[str] = None   # DPI table last loaded into the rows...
         self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
@@ -496,6 +503,8 @@ class SagaProApp:
             get_menu_spec=self._build_tray_menu_spec,
             on_hid_change=self._on_hid_change,
             on_open_log=lambda: self._call_soon(self.open_log),
+            on_set_low_alert=lambda pct: self._call_soon(lambda: self.set_low_alert(pct)),
+            on_toggle_full_alert=lambda: self._call_soon(self.toggle_full_alert),
         )
         self.tray.start()
 
@@ -646,6 +655,12 @@ class SagaProApp:
                                        anchor="w", justify="left",
                                        wraplength=px(LEFT_INNER_WIDTH - RING_SIZE - text_gap))
         self.detail_label.pack(anchor="w", pady=(px(4), 0))
+        # Battery notifications: "Alert at 10%" / "Alerts off", a click opens the choices
+        self.alert_btn = Button(mid, ui, "", self.open_alert_menu, variant="chip", width=112, height=24,
+                                radius=6, bg=theme.SURFACE, icon=icons.bell_glyph)
+        self.alert_btn.pack(anchor="w", pady=(px(8), 0))
+        Tooltip(self.alert_btn, ui, self._alert_tip)
+        self._update_alert_button()
 
         tile_gap = 8
         tile_w = (LEFT_INNER_WIDTH - tile_gap) // 2
@@ -756,6 +771,62 @@ class SagaProApp:
         new_val = not is_startup_enabled()
         set_startup_enabled(new_val)
         self.startup_var.set(is_startup_enabled())
+
+    # ---- battery notifications --------------------------------------------------------
+
+    def set_low_alert(self, pct: int) -> None:
+        if pct not in LOW_ALERT_CHOICES:
+            return
+        self.settings.set("low_battery_alert", pct)
+        self._update_alert_button()
+        self._set_status(f"Notification when the battery is at {pct}%." if pct
+                         else "No low-battery notification.", kind="ok")
+
+    def toggle_full_alert(self) -> None:
+        on = not self.settings.get("full_charge_alert")
+        self.settings.set("full_charge_alert", on)
+        self._set_status("Notification when fully charged." if on
+                         else "No notification when fully charged.", kind="ok")
+
+    def _update_alert_button(self) -> None:
+        pct = self.settings.get("low_battery_alert")
+        self.alert_btn.set_text(f"Alert at {pct}%" if pct else "Alerts off",
+                                icon=icons.bell_glyph if pct else icons.bell_off_glyph)
+
+    def _alert_tip(self) -> str:
+        pct = self.settings.get("low_battery_alert")
+        low = (f"A Windows notification when the battery drops to {pct}%" if pct
+               else "No notification when the battery is low")
+        full = " and when it is fully charged." if self.settings.get("full_charge_alert") else "."
+        return f"{low}{full} Click to change."
+
+    def open_alert_menu(self) -> None:
+        menu = self._alert_menu
+        if menu is not None and (menu.alive or time.monotonic() - menu.closed_at < 0.3):
+            menu.close()          # a second click on the button closes it
+            return
+        pct = self.settings.get("low_battery_alert")
+        items = [(f"Low battery at {p}%" if p else "No low-battery alert", p == pct,
+                  lambda p=p: self.set_low_alert(p)) for p in LOW_ALERT_CHOICES]
+        items += [None, ("When fully charged", self.settings.get("full_charge_alert"), self.toggle_full_alert)]
+        self._alert_menu = PopupMenu(self.alert_btn, self.ui, items)
+
+    def _check_battery_alerts(self, bat: BatteryInfo, estimate: str) -> None:
+        """Windows notification when the battery reaches the chosen level, or is fully charged."""
+        try:
+            alert = self.battery_alerts.check(bat.level, bat.charge, self.settings.get("low_battery_alert"),
+                                              self.settings.get("full_charge_alert"))
+            if alert is None:
+                return
+            if alert.kind == "low":
+                text = f"{estimate}. " if estimate else ""
+                self.tray.notify(f"Mouse battery low: {alert.level}%", f"{text}Plug in the cable to charge.",
+                                 warning=True)
+            else:
+                self.tray.notify("Mouse fully charged", "100% · you can unplug the cable.")
+            diagnostics.log(f"Battery notification: {alert.kind} at {alert.level}%")
+        except Exception as exc:
+            diagnostics.log_exception("Battery notification failed", exc)
 
     def set_status(self, msg: str, kind: str = "info") -> None:
         self._set_status(msg, kind)
@@ -1387,6 +1458,7 @@ class SagaProApp:
                 tip += f"\n{table.active_dpi} DPI · {table.polling_rate} Hz"
             tip += f"\n{conn_label}"
             self.tray.update(bat.level, charging, False, tip)
+            self._check_battery_alerts(bat, estimate)
         elif asleep:
             self.ring.set_state(None, theme.WARNING, "zZ", "ASLEEP", theme.WARNING)
             self.state_label.configure(text="Mouse asleep")
@@ -1567,6 +1639,8 @@ class SagaProApp:
             dpi_summary=f"{table.active_dpi}" if (table and connected) else "",
             polling_summary=f"{table.polling_rate} Hz" if (table and connected) else "",
             active_color=active_color,
+            low_alert=self.settings.get("low_battery_alert"),
+            full_alert=self.settings.get("full_charge_alert"),
         )
 
     def show_window(self, refresh: bool = True) -> None:

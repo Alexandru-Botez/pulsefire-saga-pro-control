@@ -3,6 +3,7 @@ settings in a temporary folder). Any exception inside a Tk callback fails the te
 
 import copy
 import gc
+import json
 import os
 import tempfile
 import threading
@@ -535,6 +536,69 @@ class AppTests(unittest.TestCase):
         self.assertIn(left, app._build_tray_menu_spec().status_text)
         path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "battery_history.json")
         self.assertTrue(os.path.exists(path))
+
+    # ---- battery notifications ----
+
+    def show_battery(self, app: A.SagaProApp, level: int, charge: ChargeStatus) -> None:
+        app.battery = BatteryInfo(level=level, charge=charge, temperature_c=25, voltage_mv=3700)
+        app._sync_ui_from_state(silent=True)
+
+    def test_low_battery_notification(self):
+        app = self.start(FakeMouse())
+        log = self.start_log()
+        app.tray.notify.assert_not_called()                           # 76 %: nothing to say
+        self.assertEqual(app.alert_btn.text, "Alert at 10%")          # default
+        self.show_battery(app, 11, ChargeStatus.NOT_CHARGING)
+        app.tray.notify.assert_not_called()
+        self.show_battery(app, 10, ChargeStatus.NOT_CHARGING)
+        self.show_battery(app, 10, ChargeStatus.NOT_CHARGING)
+        app.tray.notify.assert_called_once()
+        title, text = app.tray.notify.call_args[0]
+        self.assertEqual(title, "Mouse battery low: 10%")
+        self.assertTrue(text.endswith("Plug in the cable to charge."), text)
+        self.assertTrue(app.tray.notify.call_args.kwargs.get("warning"))
+        self.assertIn("Battery notification: low at 10%", self.read_log(log))
+
+    def test_alert_level_chosen_in_the_window_is_kept(self):
+        app = self.start(FakeMouse())
+        app.open_alert_menu()
+        pump(app.root, 0.1)
+        menu = app._alert_menu
+        self.assertEqual([r[0] for r in menu.rows], ["No low-battery alert", "Low battery at 5%",
+                                                     "Low battery at 10%", "Low battery at 15%", "When fully charged"])
+        self.assertEqual([r[1] for r in menu.rows], [False, False, True, False, True])
+        menu.choose(menu.rows[3][2])                                  # 15 %
+        self.assertFalse(menu.alive)
+        self.assertEqual(app.alert_btn.text, "Alert at 15%")
+        self.assertEqual(app._build_tray_menu_spec().low_alert, 15)
+        self.show_battery(app, 15, ChargeStatus.NOT_CHARGING)
+        self.assertEqual(app.tray.notify.call_args[0][0], "Mouse battery low: 15%")
+        path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "settings.json")
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual(json.load(f)["low_battery_alert"], 15)
+
+    def test_alerts_off(self):
+        app = self.start(FakeMouse())
+        app.set_low_alert(0)                                          # as from the tray menu
+        self.assertEqual(app.alert_btn.text, "Alerts off")
+        self.assertIn("No notification when the battery is low", app._alert_tip())
+        self.show_battery(app, 3, ChargeStatus.NOT_CHARGING)
+        app.tray.notify.assert_not_called()
+
+    def test_fully_charged_notification_and_switch(self):
+        app = self.start(FakeMouse())
+        self.show_battery(app, 99, ChargeStatus.CHARGING)
+        self.show_battery(app, 100, ChargeStatus.FULLY_CHARGED)
+        app.tray.notify.assert_called_once_with("Mouse fully charged", "100% · you can unplug the cable.")
+        app.toggle_full_alert()
+        self.assertFalse(app._build_tray_menu_spec().full_alert)
+        self.show_battery(app, 98, ChargeStatus.NOT_CHARGING)
+        self.show_battery(app, 99, ChargeStatus.CHARGING)
+        self.show_battery(app, 100, ChargeStatus.FULLY_CHARGED)
+        self.assertEqual(app.tray.notify.call_count, 1)
+        kwargs = A.WindowsTrayIcon.call_args.kwargs
+        self.assertIsNotNone(kwargs.get("on_set_low_alert"))
+        self.assertIsNotNone(kwargs.get("on_toggle_full_alert"))
 
     # ---- diagnostics log and self-repairs ----
 

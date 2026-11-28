@@ -24,6 +24,7 @@ WM_USER = 0x0400
 WM_TRAY = WM_USER + 20
 WM_UPDATE_ICON = WM_USER + 21
 WM_QUIT_TRAY = WM_USER + 22
+WM_SHOW_BALLOON = WM_USER + 23
 WM_DESTROY = 0x0002
 WM_SETTINGCHANGE = 0x001A
 WM_LBUTTONUP = 0x0202
@@ -43,6 +44,10 @@ NIM_DELETE = 0x00000002
 NIF_MESSAGE = 0x00000001
 NIF_ICON = 0x00000002
 NIF_TIP = 0x00000004
+NIF_INFO = 0x00000010
+NIIF_INFO = 0x00000001
+NIIF_WARNING = 0x00000002
+NIIF_RESPECT_QUIET_TIME = 0x00000080   # none in the first hour after a new Windows account is set up
 
 MF_STRING = 0x00000000
 MF_SEPARATOR = 0x00000800
@@ -373,8 +378,12 @@ class TrayMenuSpec:
         dpi_summary: str = "",
         polling_summary: str = "",
         active_color: Optional[Tuple[int, int, int]] = None,
+        low_alert: int = 0,
+        full_alert: bool = False,
     ) -> None:
         self.status_text = status_text
+        self.low_alert = low_alert          # battery % of the low-battery notification, 0 = off
+        self.full_alert = full_alert        # notify when fully charged
         # (stage index, label, checked[, LED color])
         self.dpi_items = dpi_items
         self.polling_items = polling_items
@@ -392,8 +401,11 @@ class WindowsTrayIcon:
     ID_STARTUP = 1003
     ID_EXIT = 1004
     ID_OPEN_LOG = 1005
+    ID_FULL_ALERT = 1006
     ID_DPI_BASE = 2000
     ID_POLL_BASE = 3000
+    ID_ALERT_BASE = 30000         # + battery % (0 = off); past the polling ids (3000 + rate)
+    ALERT_CHOICES = (0, 5, 10, 15)
 
     def __init__(
         self,
@@ -406,14 +418,20 @@ class WindowsTrayIcon:
         get_menu_spec: Callable[[], TrayMenuSpec],
         on_hid_change: Optional[Callable[[str, bool], None]] = None,
         on_open_log: Optional[Callable[[], None]] = None,
+        on_set_low_alert: Optional[Callable[[int], None]] = None,
+        on_toggle_full_alert: Optional[Callable[[], None]] = None,
     ) -> None:
         """
         `on_hid_change(device_path, arrived)` is called on the tray thread whenever a HID
         device interface is plugged in or removed (USB cable, wireless dongle...).
-        `on_open_log` adds "Open log" to the menu.
+        `on_open_log` adds "Open log" to the menu; `on_set_low_alert(pct)` (0 = off) and
+        `on_toggle_full_alert` add the "Battery alerts" submenu.
         """
         self._on_hid_change = on_hid_change
         self._on_open_log = on_open_log
+        self._on_set_low_alert = on_set_low_alert
+        self._on_toggle_full_alert = on_toggle_full_alert
+        self._pending_balloon: Optional[Tuple[str, str, bool]] = None
         self._hdevnotify: Optional[int] = None
         self._on_open = on_open
         self._on_refresh = on_refresh
@@ -444,6 +462,32 @@ class WindowsTrayIcon:
             hwnd = self._hwnd
         if hwnd:
             user32.PostMessageW(hwnd, WM_UPDATE_ICON, 0, 0)
+
+    def notify(self, title: str, text: str, warning: bool = False) -> None:
+        """Show a Windows notification from the tray icon (a toast on Windows 10/11).
+        It follows the user's notification settings and Focus / Do not disturb."""
+        with self._lock:
+            self._pending_balloon = (title[:63], text[:255], warning)
+            hwnd = self._hwnd
+        if hwnd:
+            user32.PostMessageW(hwnd, WM_SHOW_BALLOON, 0, 0)
+
+    def _show_balloon(self) -> None:
+        with self._lock:
+            pending, self._pending_balloon = self._pending_balloon, None
+        if not pending:
+            return
+        title, text, warning = pending
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self._hwnd
+        nid.uID = 1
+        nid.uFlags = NIF_INFO
+        nid.szInfoTitle = title
+        nid.szInfo = text
+        nid.dwInfoFlags = (NIIF_WARNING if warning else NIIF_INFO) | NIIF_RESPECT_QUIET_TIME
+        if not shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid)):
+            diagnostics.log(f"Tray icon: notification not shown (error {ctypes.get_last_error()})")
 
     def stop(self) -> None:
         with self._lock:
@@ -523,6 +567,18 @@ class WindowsTrayIcon:
 
         user32.AppendMenuW(menu, MF_STRING, self.ID_REFRESH, "Refresh now")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+        if self._on_set_low_alert is not None:
+            alert_sub = user32.CreatePopupMenu()
+            for pct in self.ALERT_CHOICES:
+                flags = MF_STRING | (MF_CHECKED if spec.low_alert == pct else 0)
+                user32.AppendMenuW(alert_sub, flags, self.ID_ALERT_BASE + pct,
+                                   f"Low battery at {pct}%" if pct else "No low-battery alert")
+            if self._on_toggle_full_alert is not None:
+                user32.AppendMenuW(alert_sub, MF_SEPARATOR, 0, None)
+                flags = MF_STRING | (MF_CHECKED if spec.full_alert else 0)
+                user32.AppendMenuW(alert_sub, flags, self.ID_FULL_ALERT, "When fully charged")
+            summary = f"{spec.low_alert}%" if spec.low_alert else "Off"
+            user32.AppendMenuW(menu, MF_POPUP, alert_sub, f"Battery alerts\t{summary}")
         startup_flags = MF_STRING | (MF_CHECKED if spec.startup_enabled else 0)
         user32.AppendMenuW(menu, startup_flags, self.ID_STARTUP, "Start with Windows")
         if self._on_open_log is not None:
@@ -551,6 +607,10 @@ class WindowsTrayIcon:
             self._on_exit()
         elif cmd == self.ID_OPEN_LOG and self._on_open_log is not None:
             self._on_open_log()
+        elif cmd == self.ID_FULL_ALERT and self._on_toggle_full_alert is not None:
+            self._on_toggle_full_alert()
+        elif cmd - self.ID_ALERT_BASE in self.ALERT_CHOICES and self._on_set_low_alert is not None:
+            self._on_set_low_alert(cmd - self.ID_ALERT_BASE)
         elif self.ID_DPI_BASE <= cmd < self.ID_DPI_BASE + 10:
             self._on_select_dpi(cmd - self.ID_DPI_BASE)
         elif self.ID_POLL_BASE <= cmd < self.ID_POLL_BASE + 20000:
@@ -575,6 +635,9 @@ class WindowsTrayIcon:
             return 0
         if msg == WM_UPDATE_ICON:
             self._apply_icon(add=False)
+            return 0
+        if msg == WM_SHOW_BALLOON:
+            self._show_balloon()
             return 0
         if self._wm_taskbar_created and msg == self._wm_taskbar_created:
             # Explorer restarted: the notification area is new, add the icon again.

@@ -18,6 +18,8 @@ from .gfx import (
     sd_polyline,
     sd_round_rect,
     sd_segment,
+    sd_subtract,
+    sd_union,
 )
 
 APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
@@ -221,7 +223,35 @@ def chip_glyph(size: int, color) -> Image:
     return img
 
 
-GLYPHS = {"chip": chip_glyph}
+def _bell(n: float):
+    return sd_union(
+        sd_round_rect(n * 0.27, n * 0.16, n * 0.73, n * 0.74, n * 0.23),     # dome
+        sd_round_rect(n * 0.14, n * 0.60, n * 0.86, n * 0.74, n * 0.07),     # flared rim
+        sd_circle(n * 0.5, n * 0.83, n * 0.09),                              # clapper
+        sd_circle(n * 0.5, n * 0.14, n * 0.06),                              # knob
+    )
+
+
+def bell_glyph(size: int, color) -> Image:
+    """A bell: battery notifications are on."""
+    n = int(size)
+    img = Image(n, n)
+    img.fill(_bell(n), color)
+    return img
+
+
+def bell_off_glyph(size: int, color) -> Image:
+    """The bell crossed out, with a gap around the slash: battery notifications are off."""
+    n = int(size)
+    img = Image(n, n)
+    w = max(1.0, n * 0.065)
+    slash = (n * 0.12, n * 0.10, n * 0.88, n * 0.90)
+    img.fill(sd_subtract(_bell(n), sd_segment(*slash, w * 2.4)), color)
+    img.fill(sd_segment(*slash, w), color)
+    return img
+
+
+GLYPHS = {"chip": chip_glyph, "bell": bell_glyph, "bell_off": bell_off_glyph}
 
 
 def stage_dot(size: int, color, ring=None) -> Image:

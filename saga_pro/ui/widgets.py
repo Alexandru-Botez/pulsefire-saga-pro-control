@@ -9,10 +9,11 @@ All sizes are given in 96-DPI pixels and scaled with Ui.px().
 from __future__ import annotations
 
 import math
+import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections import OrderedDict
-from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
+from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
 
 from . import theme
 from .gfx import (
@@ -327,9 +328,17 @@ class Button(tk.Canvas):
     def enabled(self) -> bool:
         return self._enabled
 
-    def set_text(self, text: str) -> None:
+    def set_text(self, text: str, icon: Optional[Callable[[int, str], Image]] = None) -> None:
+        """New label; `icon` swaps the glyph of a button made with one."""
         self.itemconfigure(self._txt, text=text)
         self._layout(text)
+        if icon is not None and self._icon_item is not None and icon is not self._icon:
+            self._icon = icon
+            self._redraw()
+
+    @property
+    def text(self) -> str:
+        return self.itemcget(self._txt, "text")
 
 
 class Tooltip:
@@ -382,6 +391,73 @@ class Tooltip:
             except tk.TclError:
                 pass
             self._tip = None
+
+
+class PopupMenu:
+    """Small dark menu under a widget, in the app's own look (tk.Menu is always light on
+    Windows). `items` are (label, checked, command) tuples, or None for a separator.
+    It closes on a choice, Escape, or a click anywhere else."""
+
+    def __init__(self, anchor: tk.Misc, ui: Ui, items: Sequence[Optional[Tuple[str, bool, Callable[[], None]]]],
+                 width: int = 190) -> None:
+        self.ui = ui
+        self.closed_at: Optional[float] = None
+        px = ui.px
+        top = self.top = tk.Toplevel(anchor)
+        top.wm_overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.configure(bg=theme.BORDER_STRONG)
+        body = tk.Frame(top, bg=theme.SURFACE_2, padx=px(4), pady=px(4))
+        body.pack(padx=1, pady=1)
+        self.rows: List[Tuple[str, bool, Callable[[], None]]] = []
+        for item in items:
+            if item is None:
+                tk.Frame(body, bg=theme.BORDER, height=max(1, px(1)), width=px(width)).pack(fill="x", pady=px(4))
+                continue
+            label, checked, command = item
+            self.rows.append(item)
+            row = tk.Frame(body, bg=theme.SURFACE_2, cursor="hand2", width=px(width), height=px(28))
+            row.pack_propagate(False)
+            row.pack(fill="x")
+            mark = tk.Label(row, text=ui.icon("check") if checked else "", font=ui.font("icon_small"),
+                            fg=theme.ACCENT, bg=theme.SURFACE_2, width=2, cursor="hand2")
+            mark.pack(side="left", padx=(px(4), px(4)))
+            text = tk.Label(row, text=label, font=ui.font("small"), fg=theme.TEXT if checked else theme.TEXT_2,
+                            bg=theme.SURFACE_2, anchor="w", cursor="hand2")
+            text.pack(side="left", fill="x", expand=True)
+            parts = (row, mark, text)
+            for w in parts:
+                w.bind("<Enter>", lambda e, ps=parts: [p.configure(bg=theme.SURFACE_HOVER) for p in ps])
+                w.bind("<Leave>", lambda e, ps=parts: [p.configure(bg=theme.SURFACE_2) for p in ps])
+                w.bind("<ButtonRelease-1>", lambda e, c=command: self.choose(c))
+        top.update_idletasks()
+        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
+        x = anchor.winfo_rootx()
+        y = anchor.winfo_rooty() + anchor.winfo_height() + px(4)
+        sw, sh = anchor.winfo_screenwidth(), anchor.winfo_screenheight()
+        if y + h > sh:
+            y = anchor.winfo_rooty() - h - px(4)
+        top.geometry(f"+{max(0, min(x, sw - w))}+{max(0, y)}")
+        top.bind("<Escape>", lambda e: self.close())
+        top.bind("<FocusOut>", lambda e: self.close() if e.widget is top else None)
+        top.focus_force()
+
+    @property
+    def alive(self) -> bool:
+        return self.closed_at is None
+
+    def choose(self, command: Callable[[], None]) -> None:
+        self.close()
+        command()
+
+    def close(self) -> None:
+        if self.closed_at is not None:
+            return
+        self.closed_at = time.monotonic()
+        try:
+            self.top.destroy()
+        except tk.TclError:
+            pass
 
 
 # --------------------------------------------------------------------------- segmented control
