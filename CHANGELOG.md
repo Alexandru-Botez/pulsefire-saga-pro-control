@@ -6,6 +6,8 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-11-29
+
 ### Added
 - **Battery estimates** in the window, the tray tooltip and the tray menu: time left ("~3 days left") and, while charging, time to full ("Full in ~25 min"). They are learned from your own use (time asleep included) and get more precise over time; until there is enough data, time left shows HyperX's rating (up to 90 h at 1000 Hz, 30 h at 4000 Hz). No extra requests to the mouse.
 - **On-screen DPI**: the new DPI, stage and LED color show for a moment at the bottom of the screen when you press the DPI button on the mouse or pick a stage in the tray menu. It never takes the focus from a game and clicks go through it. **Show on screen** at the top of the DPI stages (or in the tray menu) switches it off.
@@ -55,6 +57,7 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/tag/v1.0.0

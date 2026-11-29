@@ -10,7 +10,7 @@ A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for
 - **Polling rate**: 125 to 4000 Hz.
 - **Lighting**: 7 scroll-wheel effects, brightness and presets, previewed live on the mouse.
 - **Save to mouse**: settings stay in the mouse's own memory, even with the app closed.
-- **Tray battery icon**: a small mouse that fills up with its charge (red when low, blue while charging), the exact % in its tooltip; right-click to switch DPI or polling rate.
+- **Tray battery icon**: a small mouse that fills up with its charge (red when low, blue while charging), the exact % in its tooltip; right-click to switch DPI, polling rate or battery alerts.
 - **Battery estimates**: time left and time to full charge, learned from how you use the mouse.
 - **On-screen DPI**: the new DPI pops up for a moment when you press the DPI button on the mouse.
 - **Battery notifications**: when the battery drops to 5, 10 or 15 % (your choice, or off) and when it is fully charged.
