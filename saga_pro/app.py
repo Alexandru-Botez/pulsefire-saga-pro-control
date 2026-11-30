@@ -7,6 +7,7 @@ Features:
   - Live apply AND save to mouse onboard memory
   - Scroll-wheel LED: on/off, brightness, effects and presets (Lighting page)
   - Optional Start with Windows (standard Startup shortcut)
+  - Optional double-click filter for a worn switch (click_filter.py)
 """
 
 import argparse
@@ -34,6 +35,7 @@ from .ui.dpi_overlay import DpiOverlay
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from .battery_alerts import BatteryAlerts
 from .battery_estimate import BatteryHistory
+from .click_filter import REPRESS_MS, ClickFilterProcess
 from .settings import LOW_ALERT_CHOICES, Settings
 from .mouse_memory import MouseMemory, fingerprint
 from .shortcut import ensure_shortcuts, pythonw_exe
@@ -98,6 +100,8 @@ LIGHT_SAVE_DELAY_MS = 500    # lighting.json is written this long after the last
 REFRESH_STUCK_S = 60         # a read of the mouse takes ~1 s: after this long, start over
 WINDOW_FIX_DELAY_MS = 300    # a window smaller than its content is put back after this long...
 WINDOW_FIX_MIN_GAP_S = 10    # ...at most this often, so the app never fights Windows in a loop
+CLICK_FILTER_RESTARTS = 3    # the double-click filter process ended by itself: started again...
+CLICK_FILTER_RESTART_MS = 2000   # ...this long after
 PAGE_DASHBOARD, PAGE_LIGHTING = 0, 1
 
 # Two-column dashboard (96-DPI pixels; scaled with the display):
@@ -439,6 +443,14 @@ class SagaProApp:
         self.settings = Settings()
         self.battery_alerts = BatteryAlerts()
         self._alert_menu: Optional[PopupMenu] = None
+        # Double-click filter: a small process of its own with a mouse hook (click_filter.py)
+        self.click_filter = ClickFilterProcess(
+            on_ready=lambda: self._call_soon(self._click_filter_ready),
+            on_blocked=lambda total: self._call_soon(lambda: self._click_filter_blocked(total)),
+            on_exit=lambda code, err: self._call_soon(lambda: self._click_filter_exited(code, err)))
+        self._clicks_blocked = 0          # extra clicks dropped since the app started
+        self._filter_proc_blocked = 0     # ...as counted by the filter process running now
+        self._filter_restarts = 0
         self._dpi_writing = False
         self._ui_loaded_src: Optional[str] = None   # DPI table last loaded into the rows...
         self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
@@ -483,6 +495,7 @@ class SagaProApp:
         self.polling_var = tk.IntVar(value=1000)
         self.startup_var = tk.BooleanVar(value=is_startup_enabled())
         self.dpi_overlay_var = tk.BooleanVar(value=self.settings.get("dpi_overlay"))
+        self.click_filter_var = tk.BooleanVar(value=self.settings.get("click_filter"))
         self.dpi_overlay = DpiOverlay(self.root, self.ui)
         self.page_var = tk.IntVar(value=PAGE_DASHBOARD)
         self.stage_rows: List[StageRow] = []
@@ -509,8 +522,11 @@ class SagaProApp:
             on_set_low_alert=lambda pct: self._call_soon(lambda: self.set_low_alert(pct)),
             on_toggle_full_alert=lambda: self._call_soon(self.toggle_full_alert),
             on_toggle_dpi_overlay=lambda: self._call_soon(self.toggle_dpi_overlay),
+            on_toggle_click_filter=lambda: self._call_soon(self.toggle_click_filter),
         )
         self.tray.start()
+        if self.settings.get("click_filter"):
+            self._start_click_filter()
         self.root.after(1000, self._prepare_overlay)
 
         self.refresh_async()
@@ -689,7 +705,15 @@ class SagaProApp:
         hdr = tk.Frame(card.body, bg=theme.SURFACE)
         hdr.pack(fill="x", pady=(0, px(10)))
         make_label(hdr, ui, "POLLING RATE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        make_label(hdr, ui, "HZ", "label", theme.MUTED, theme.SURFACE).pack(side="right")
+        # Double-click filter for a worn switch (off unless switched on); the count in its tooltip
+        lbl = make_label(hdr, ui, "Double-click filter", "tiny", theme.TEXT_2, theme.SURFACE, cursor="hand2")
+        lbl.pack(side="right")
+        lbl.bind("<Button-1>", lambda e: self.toggle_click_filter())
+        sw = Toggle(hdr, ui, self.click_filter_var, self._on_click_filter_switch, width=26, height=14,
+                    bg=theme.SURFACE)
+        sw.pack(side="right", padx=(0, px(6)))
+        for w in (sw, lbl):
+            Tooltip(w, ui, self._click_filter_tip)
         self.polling_seg = Segmented(card.body, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES],
                                      self.polling_var, lambda _v: self.dpi_ui_changed(), width=LEFT_INNER_WIDTH)
         self.polling_seg.pack(anchor="w")
@@ -1411,6 +1435,66 @@ class SagaProApp:
         self._set_status("DPI changes show on screen." if on else "DPI changes no longer show on screen.",
                          kind="ok")
 
+    # ---- double-click filter ----------------------------------------------------------
+
+    def _click_filter_tip(self) -> str:
+        tip = (f"For a worn switch that clicks twice when pressed once: a second click less than "
+               f"{REPRESS_MS:.0f} ms after the first, faster than any finger, is dropped. "
+               f"Works for every mouse on this PC.")
+        if self.settings.get("click_filter"):
+            tip += f"\n\nDouble clicks blocked since the app started: {self._clicks_blocked}."
+        return tip
+
+    def _on_click_filter_switch(self) -> None:
+        if bool(self.click_filter_var.get()) != self.settings.get("click_filter"):
+            self.toggle_click_filter()
+
+    def toggle_click_filter(self) -> None:
+        on = not self.settings.get("click_filter")
+        self.settings.set("click_filter", on)
+        self.click_filter_var.set(on)
+        if on:
+            self._filter_restarts = 0
+            self._start_click_filter()
+            self._set_status("Double-click filter on: the extra clicks of the switch are dropped.", kind="ok")
+        else:
+            self.click_filter.stop()
+            diagnostics.log(f"Double-click filter off ({self._clicks_blocked} blocked since the start)")
+            self._set_status("Double-click filter off.", kind="ok")
+
+    def _start_click_filter(self) -> None:
+        self._filter_proc_blocked = 0
+        try:
+            self.click_filter.start()
+        except Exception as exc:
+            diagnostics.log_exception("Could not start the double-click filter", exc)
+            self._set_status("Could not start the double-click filter (tray menu > Open log).", kind="error")
+
+    def _click_filter_ready(self) -> None:
+        diagnostics.log("Double-click filter on")
+
+    def _click_filter_blocked(self, total: int) -> None:
+        self._clicks_blocked += max(0, total - self._filter_proc_blocked)
+        self._filter_proc_blocked = total
+
+    def _click_filter_exited(self, code: Optional[int], err: str) -> None:
+        """The filter process ended by itself: started again, three times at most."""
+        last = err.strip().splitlines()[-1] if err.strip() else "no message"
+        diagnostics.log(f"Double-click filter stopped by itself (exit code {code}): {last}")
+        if not self.settings.get("click_filter") or self._exiting:
+            return
+        if self._filter_restarts < CLICK_FILTER_RESTARTS:
+            self._filter_restarts += 1
+            self.root.after(CLICK_FILTER_RESTART_MS, self._restart_click_filter)
+        else:
+            self._set_status("The double-click filter stopped. Switch it off and on to try again "
+                             "(tray menu > Open log).", kind="error")
+
+    def _restart_click_filter(self) -> None:
+        if self.settings.get("click_filter") and not self._exiting:
+            diagnostics.log("Double-click filter started again")
+            self._start_click_filter()
+
     def _call_soon(self, fn: Callable[[], None]) -> None:
         if self._exiting:
             return
@@ -1710,6 +1794,7 @@ class SagaProApp:
             low_alert=self.settings.get("low_battery_alert"),
             full_alert=self.settings.get("full_charge_alert"),
             dpi_overlay=self.settings.get("dpi_overlay"),
+            click_filter=self.settings.get("click_filter"),
         )
 
     def show_window(self, refresh: bool = True) -> None:
@@ -1802,6 +1887,9 @@ class SagaProApp:
         with self._light_cv:
             self._light_cv.notify_all()
         self.link_watcher.stop()
+        if self.settings.get("click_filter"):
+            diagnostics.log(f"Double-click filter: {self._clicks_blocked} blocked since the start")
+        self.click_filter.stop()
         self.dpi_overlay.destroy()
         self.tray.stop()
         self.device.close()

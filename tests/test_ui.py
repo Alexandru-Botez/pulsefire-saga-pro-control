@@ -559,6 +559,70 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.tray.notify.call_args.kwargs.get("warning"))
         self.assertIn("Battery notification: low at 10%", self.read_log(log))
 
+    def fake_click_filter(self):
+        """Stand-in for the filter process (no real mouse hook in the window tests)."""
+        made = []
+
+        class FakeFilter:
+            def __init__(self, on_ready, on_blocked, on_exit, python=None):
+                self.on_ready, self.on_blocked, self.on_exit = on_ready, on_blocked, on_exit
+                self.starts = self.stops = 0
+                made.append(self)
+
+            def start(self):
+                self.starts += 1
+
+            def stop(self):
+                self.stops += 1
+
+        patcher = mock.patch.object(A, "ClickFilterProcess", FakeFilter)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return made
+
+    def test_double_click_filter_switch(self):
+        made = self.fake_click_filter()
+        app = self.start(FakeMouse())
+        flt = made[0]
+        self.assertEqual(flt.starts, 0)                               # off by default
+        self.assertFalse(app._build_tray_menu_spec().click_filter)
+        self.assertIsNotNone(A.WindowsTrayIcon.call_args.kwargs.get("on_toggle_click_filter"))
+        app.click_filter_var.set(True)                                # the switch in the window
+        app._on_click_filter_switch()
+        self.assertEqual(flt.starts, 1)
+        self.assertTrue(app._build_tray_menu_spec().click_filter)
+        self.assertIn("Double-click filter on", self.status(app))
+        flt.on_ready()
+        flt.on_blocked(2)
+        flt.on_blocked(5)
+        pump(app.root, 0.1)
+        self.assertIn("blocked since the app started: 5.", app._click_filter_tip())
+        path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "settings.json")
+        with open(path, encoding="utf-8") as f:
+            self.assertTrue(json.load(f)["click_filter"])
+        app.toggle_click_filter()                                     # tray menu
+        self.assertEqual(flt.stops, 1)
+        self.assertFalse(app.click_filter_var.get())
+        self.assertNotIn("blocked since", app._click_filter_tip())
+
+    def test_double_click_filter_on_at_start_and_started_again(self):
+        made = self.fake_click_filter()
+        from saga_pro import settings as app_settings
+        # Switched on last time (settings.json): on again at the start.
+        with mock.patch.dict(app_settings.DEFAULTS, {"click_filter": True}), \
+                mock.patch.object(A, "CLICK_FILTER_RESTART_MS", 20):
+            app = self.start(FakeMouse())
+            flt = made[0]
+            self.assertEqual(flt.starts, 1)
+            for i in range(A.CLICK_FILTER_RESTARTS):
+                flt.on_exit(1, "Traceback...\nOSError: something")
+                self.assertTrue(pump(app.root, 1, until=lambda: flt.starts == i + 2))
+            flt.on_exit(1, "")
+            pump(app.root, 0.2)
+            self.assertEqual(flt.starts, A.CLICK_FILTER_RESTARTS + 1)   # then it gives up and says so
+            self.assertIn("double-click filter stopped", self.status(app))
+            self.assertTrue(self.status_is_error(app))
+
     def test_alert_level_chosen_in_the_window_is_kept(self):
         app = self.start(FakeMouse())
         app.open_alert_menu()

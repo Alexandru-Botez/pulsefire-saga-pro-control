@@ -14,6 +14,7 @@ A lightweight, zero-dependency Windows replacement for HyperX NGENUITY built for
 - **Battery estimates**: time left and time to full charge, learned from how you use the mouse.
 - **On-screen DPI**: the new DPI pops up for a moment when you press the DPI button on the mouse.
 - **Battery notifications**: when the battery drops to 5, 10 or 15 % (your choice, or off) and when it is fully charged.
+- **Double-click filter**: hides the extra clicks of a worn switch that sometimes clicks twice.
 - **Sleep-aware**: shows when the mouse sleeps, without waking it or draining its battery.
 - **Lightweight**: nothing to install but Python, about 55 MB of memory, no CPU while in the tray.
 
@@ -39,6 +40,11 @@ The window and the tray tooltip show how long the battery lasts and, while charg
 ### Battery notifications
 A Windows notification tells you when the battery drops to the level you chose, and when the mouse is fully charged. Choose with the **Alert at 10%** button under the battery (or right-click the tray icon -> **Battery alerts**): 5, 10 or 15 %, or no low-battery alert, and switch the fully-charged one on or off. The low-battery one comes once per discharge: again only after a charge, or after the battery went back up a few percent. The choice is kept in `%APPDATA%\PulsefireSagaProControl\settings.json`. Notifications follow Windows' own settings, so *Do not disturb* silences them too.
 
+### Double-click filter
+If the mouse sometimes clicks twice when you press once, its switch is wearing out: the contact closes twice within a fraction of a millisecond. Switch on **Double-click filter** at the top of the polling rate card (or right-click the tray icon -> **Double-click filter**). A press that comes less than 20 ms after the same button was released, faster than any finger, is then dropped. It works for every mouse on the PC and runs in a small helper process of its own while it is on, using a little CPU only while the mouse moves. Its tooltip shows how many double clicks it blocked.
+
+The filter hides the problem but does not fix the switch, which usually gets worse: if the mouse is under warranty, ask for a replacement.
+
 ### If something goes wrong
 Right-click the tray icon and choose **Open log**. The diagnostics log (`%APPDATA%\PulsefireSagaProControl\diagnostics.log`) records starts and exits, connection changes, errors talking to the mouse, crashes of background threads and what the app did to recover. It stays on your PC: nothing is sent anywhere. Attach it to an issue if you report a bug.
 
@@ -51,10 +57,11 @@ Some problems are also fixed on the spot, and written to the log: a window that 
 | `saga_pro/app.py` | Settings window and app logic |
 | `saga_pro/battery_alerts.py` | When to notify about a low or fully charged battery |
 | `saga_pro/battery_estimate.py` | Battery time left and time to full, from the history of readings |
+| `saga_pro/click_filter.py` | Double-click filter (a mouse hook in a small helper process) |
 | `saga_pro/diagnostics.py` | Diagnostics log (tray menu > Open log) |
 | `saga_pro/lighting.py` | Lighting effects, presets and their storage |
 | `saga_pro/mouse_memory.py` | Remembers what was last sent to / saved on the mouse |
-| `saga_pro/settings.py` | App preferences (battery notifications, on-screen DPI) |
+| `saga_pro/settings.py` | App preferences (battery notifications, on-screen DPI, double-click filter) |
 | `saga_pro/shortcut.py` | Shortcuts with the app icon (app folder and Start menu) |
 | `saga_pro/version.py` | App version number |
 | `saga_pro/device/` | Talking to the mouse: Windows HID driver (`hid_win32.py`) and Saga Pro protocol (`protocol.py`) |

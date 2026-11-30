@@ -1,5 +1,6 @@
 """
-App preferences that are not mouse settings (battery notifications, on-screen DPI), in %APPDATA%\\PulsefireSagaProControl\\settings.json.
+App preferences that are not mouse settings (battery notifications, on-screen DPI, double-click
+filter), in %APPDATA%\\PulsefireSagaProControl\\settings.json.
 
 Unknown or broken values fall back to the defaults, so an old or hand-edited file never stops
 the app.
@@ -20,13 +21,14 @@ DEFAULTS: Dict[str, Any] = {
     "low_battery_alert": 10,
     "full_charge_alert": True,
     "dpi_overlay": True,              # on-screen indicator when the DPI stage changes
+    "click_filter": False,            # drop the extra clicks of a bouncing switch (click_filter.py)
 }
 
 
 def _valid(key: str, value: Any) -> bool:
     if key == "low_battery_alert":
         return isinstance(value, int) and not isinstance(value, bool) and value in LOW_ALERT_CHOICES
-    if key in ("full_charge_alert", "dpi_overlay"):
+    if key in ("full_charge_alert", "dpi_overlay", "click_filter"):
         return isinstance(value, bool)
     return False
 

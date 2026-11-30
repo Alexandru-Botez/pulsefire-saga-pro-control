@@ -381,11 +381,13 @@ class TrayMenuSpec:
         low_alert: int = 0,
         full_alert: bool = False,
         dpi_overlay: bool = False,
+        click_filter: bool = False,
     ) -> None:
         self.status_text = status_text
         self.low_alert = low_alert          # battery % of the low-battery notification, 0 = off
         self.full_alert = full_alert        # notify when fully charged
         self.dpi_overlay = dpi_overlay      # on-screen indicator when the DPI stage changes
+        self.click_filter = click_filter    # double-click filter on
         # (stage index, label, checked[, LED color])
         self.dpi_items = dpi_items
         self.polling_items = polling_items
@@ -405,6 +407,7 @@ class WindowsTrayIcon:
     ID_OPEN_LOG = 1005
     ID_FULL_ALERT = 1006
     ID_DPI_OVERLAY = 1007
+    ID_CLICK_FILTER = 1008
     ID_DPI_BASE = 2000
     ID_POLL_BASE = 3000
     ID_ALERT_BASE = 30000         # + battery % (0 = off); past the polling ids (3000 + rate)
@@ -424,19 +427,21 @@ class WindowsTrayIcon:
         on_set_low_alert: Optional[Callable[[int], None]] = None,
         on_toggle_full_alert: Optional[Callable[[], None]] = None,
         on_toggle_dpi_overlay: Optional[Callable[[], None]] = None,
+        on_toggle_click_filter: Optional[Callable[[], None]] = None,
     ) -> None:
         """
         `on_hid_change(device_path, arrived)` is called on the tray thread whenever a HID
         device interface is plugged in or removed (USB cable, wireless dongle...).
         `on_open_log` adds "Open log" to the menu; `on_set_low_alert(pct)` (0 = off) and
         `on_toggle_full_alert` add the "Battery alerts" submenu; `on_toggle_dpi_overlay` adds
-        "Show on screen" to the DPI stage submenu.
+        "Show on screen" to the DPI stage submenu; `on_toggle_click_filter` adds "Double-click filter".
         """
         self._on_hid_change = on_hid_change
         self._on_open_log = on_open_log
         self._on_set_low_alert = on_set_low_alert
         self._on_toggle_full_alert = on_toggle_full_alert
         self._on_toggle_dpi_overlay = on_toggle_dpi_overlay
+        self._on_toggle_click_filter = on_toggle_click_filter
         self._pending_balloon: Optional[Tuple[str, str, bool]] = None
         self._hdevnotify: Optional[int] = None
         self._on_open = on_open
@@ -589,6 +594,9 @@ class WindowsTrayIcon:
                 user32.AppendMenuW(alert_sub, flags, self.ID_FULL_ALERT, "When fully charged")
             summary = f"{spec.low_alert}%" if spec.low_alert else "Off"
             user32.AppendMenuW(menu, MF_POPUP, alert_sub, f"Battery alerts\t{summary}")
+        if self._on_toggle_click_filter is not None:
+            flags = MF_STRING | (MF_CHECKED if spec.click_filter else 0)
+            user32.AppendMenuW(menu, flags, self.ID_CLICK_FILTER, "Double-click filter")
         startup_flags = MF_STRING | (MF_CHECKED if spec.startup_enabled else 0)
         user32.AppendMenuW(menu, startup_flags, self.ID_STARTUP, "Start with Windows")
         if self._on_open_log is not None:
@@ -617,6 +625,8 @@ class WindowsTrayIcon:
             self._on_exit()
         elif cmd == self.ID_OPEN_LOG and self._on_open_log is not None:
             self._on_open_log()
+        elif cmd == self.ID_CLICK_FILTER and self._on_toggle_click_filter is not None:
+            self._on_toggle_click_filter()
         elif cmd == self.ID_DPI_OVERLAY and self._on_toggle_dpi_overlay is not None:
             self._on_toggle_dpi_overlay()
         elif cmd == self.ID_FULL_ALERT and self._on_toggle_full_alert is not None:

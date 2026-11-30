@@ -6,6 +6,9 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Double-click filter** for a worn switch that sometimes clicks twice when pressed once: a second press less than 20 ms after the release, faster than any finger, is dropped. Off by default; switch it on at the top of the polling rate card or in the tray menu. Works for every mouse on the PC; its tooltip counts the double clicks it blocked.
+
 ## [1.2.0] - 2026-11-29
 
 ### Added
