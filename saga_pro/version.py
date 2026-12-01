@@ -5,4 +5,4 @@ then tag the commit "vx.y.z" and push the tag. The Release workflow checks that 
 this number and the changelog agree, runs the tests and publishes the GitHub release.
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"

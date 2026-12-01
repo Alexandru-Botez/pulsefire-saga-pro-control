@@ -6,6 +6,8 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-02
+
 ### Added
 - **Motion**: the large DPI rolls to its new value like an odometer, digit by digit; the DPI scale's ticks light up in a wave up to the active stage when it changes (and stay brighter near it); the polling rate's selection slides over with a small spring; **Save to mouse** turns into **✓ Saved** for a moment once the mouse has it (**Apply now** into **✓ Applied**); the active stage's LED breathes softly and the battery arrow in the sidebar bobs. Everything is short, plays only when something changes or the window is shown, and stops while the app waits in the tray. Animations follow Windows' *Animation effects* setting: off there, off here.
 - **Stage menu**: right-click a stage (or press `Shift+F10` / the Menu key on it) for *Make active* (`Enter`), *Change color…* (`C`), *Copy DPI* (`Ctrl+C`) and *Turn this stage off/on* (`Del`). The shortcuts work on a stage that has the keyboard focus (`Tab` to it).
@@ -79,7 +81,8 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3.0...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0.0...v1.1.0
