@@ -11,6 +11,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - **Stage menu**: right-click a stage (or press `Shift+F10` / the Menu key on it) for *Make active* (`Enter`), *Change color…* (`C`), *Copy DPI* (`Ctrl+C`) and *Turn this stage off/on* (`Del`). The shortcuts work on a stage that has the keyboard focus (`Tab` to it).
 
 ### Changed
+- **New app icon**: a red heartbeat running through a white mouse outline, on the app's near-black tile (Start menu, taskbar, title bar and shortcuts). The 16 and 20 px versions are drawn on whole pixels with a single beat, so they stay sharp. The tray icon is unchanged.
 - **New icons**: one family of line icons, drawn with the same stroke and round ends: a gauge, a bulb, a battery and sliders for the pages (the selected one gets a small red dot), plus icons for the battery and DPI read-outs, the connection (radio waves or a plug), on-screen DPI, the polling rate, **Apply now** and **Save to mouse**. The page icons and **Refresh** move when you point at them: the sliders slide, the bulb lights up, the battery fills, the refresh arrow turns once.
 - **Words instead of capitals**: labels and buttons are in Segoe UI and in sentence case ("Save to mouse", "Polling rate", "Stage 2 of 5", "~3.4 d left", "1 report every 1 ms"); Consolas stays for numbers and shortcuts. **Apply live** is now **Apply now**, and **Refresh** has its name next to its icon.
 

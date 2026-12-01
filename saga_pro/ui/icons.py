@@ -28,50 +28,56 @@ APP_ICON_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
 
 # --------------------------------------------------------------------------- app icon
 
+# The heartbeat, on the 64-unit grid: flat, a short spike up, a deep one down, flat again.
+PULSE = ((9, 36), (22, 36), (26, 26), (32, 46), (37, 30), (40, 36), (55, 36))
+
+
 def app_icon(size: int) -> Image:
-    """Red HyperX tile with a stylized top-down mouse (body outline, button split, wheel)."""
+    """"Pulse": a red heartbeat line running through a white top-down mouse outline, on the
+    app's near-black tile with a hairline border. The line cuts the outline with a gap of
+    tile color, so the two read apart even at 16 px."""
     n = int(size)
     k = n / 64.0
     img = Image(n, n)
-    img.fill(sd_round_rect(0, 0, n, n, 14 * k), theme.ACCENT)
+    tile = sd_round_rect(0, 0, n, n, 14 * k)
+    img.fill(tile, theme.SURFACE)
+    img.fill(sd_inner_stroke(tile, max(1.0, k)), theme.BORDER_STRONG)
 
-    # Everything is snapped to whole pixels: the body width gets the same parity as the
-    # split line so the line lands exactly on pixel columns instead of blurring across two.
-    small = n <= 20
-    stroke = max(1, int(round(4 * k)))
-    split = 1 if small else stroke
-    body_w = int(round(24 * k)) if not small else int(round(0.36 * n))
-    if body_w % 2 != split % 2:
-        body_w += 1 if small else -1
-    bx0 = (n - body_w) // 2
-    bx1 = bx0 + body_w
-    by0 = int(round(10 * k))
-    by1 = n - by0
-    cx = bx0 + body_w / 2.0
-    body = sd_round_rect(bx0, by0, bx1, by1, body_w / 2.0)
-    split_end = by0 + int(round((by1 - by0) * 0.42))
+    if n <= 20:
+        return _app_icon_small(img, n)
 
-    if small:
-        # Title bar / tray sizes: solid white silhouette with a red button split reads best.
-        img.fill(body, "#FFFFFF", bbox=(bx0, by0, bx1, by1))
-        img.fill(sd_round_rect(cx - split / 2.0, by0 - 1, cx + split / 2.0, split_end, 0), theme.ACCENT)
-        return img
+    small = n <= 24
+    stroke = max(1.3 if small else 1.5, 3.5 * k)
+    h = stroke / 2.0
+    img.fill(sd_inner_stroke(sd_round_rect(19 * k - h, 8 * k - h, 45 * k + h, 56 * k + h, 13 * k + h), stroke),
+             theme.TEXT)
+    img.fill(sd_segment(32 * k, 8 * k, 32 * k, 22 * k, h), theme.TEXT)
 
-    if n >= 32:
-        # Scroll wheel: white pill on the split line, separated from it by a red gap.
-        ww = split + 2 * max(1, int(round(k)))
-        gap = max(1, int(round(1.5 * k)))
-        wy0 = by0 + stroke + gap + max(1, int(round(2.5 * k)))
-        wy1 = wy0 + max(3, int(round(8 * k)))
-        split_end = max(split_end, wy1 + gap + max(1, int(round(3 * k))))
+    line_r = max(1.0 if small else 1.1, 2 * k)
+    gap = max(0.9, 3 * k)
+    pts = [(x * k, y * k) for x, y in PULSE]
+    img.fill(sd_polyline(pts, line_r + gap), theme.SURFACE)
+    img.fill(sd_polyline(pts, line_r), theme.ACCENT)
+    return img
 
-    img.fill(sd_inner_stroke(body, stroke), "#FFFFFF", bbox=(bx0, by0, bx1, by1))
-    img.fill(sd_round_rect(cx - split / 2.0, by0, cx + split / 2.0, split_end, 0), "#FFFFFF")
 
-    if n >= 32:
-        img.fill(sd_round_rect(cx - ww / 2.0 - gap, wy0 - gap, cx + ww / 2.0 + gap, wy1 + gap,
-                               ww / 2.0 + gap), theme.ACCENT)
-        img.fill(sd_round_rect(cx - ww / 2.0, wy0, cx + ww / 2.0, wy1, ww / 2.0), "#FFFFFF")
+def _app_icon_small(img: Image, n: int) -> Image:
+    """Title bar and taskbar sizes: a wider mouse drawn with 1 px lines on whole pixels (an odd
+    width, so the button split falls on one pixel column) and a pulse with a single beat."""
+    w = int(round(n * 0.56))
+    if w % 2 == 0:
+        w -= 1
+    x0 = (n - w) // 2
+    x1 = x0 + w
+    y0, y1 = 1, n - 1
+    cx = (x0 + x1) / 2.0
+    img.fill(sd_inner_stroke(sd_round_rect(x0, y0, x1, y1, w / 2.0), 1.0), theme.TEXT)
+    img.fill(sd_round_rect(cx - 0.5, y0, cx + 0.5, y0 + round(n * 0.3), 0), theme.TEXT)
+    mid = n * 0.56
+    pts = [(1.5, mid), (cx - n * 0.2, mid), (cx - n * 0.06, mid - n * 0.26),
+           (cx + n * 0.08, mid + n * 0.22), (cx + n * 0.2, mid), (n - 1.5, mid)]
+    img.fill(sd_polyline(pts, 1.75), theme.SURFACE)
+    img.fill(sd_polyline(pts, 0.8), theme.ACCENT)
     return img
 
 
