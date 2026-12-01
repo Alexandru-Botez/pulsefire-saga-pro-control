@@ -104,6 +104,41 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(app.sidebar.conn_chip.text, "WIRED USB-C")
         self.assertEqual(app.sidebar.batt_tile.value, "76%")
         self.assertEqual(app.sidebar.dpi_tile.value, "800")
+        self.assertEqual(app.sidebar.dpi_tile.sub, "STAGE 2")
+
+    def test_sidebar_battery_arrow_and_time(self):
+        app = self.start(FakeMouse())
+        tile = app.sidebar.batt_tile
+        self.assertEqual((tile.arrow, tile.sub), ("▼", "~68 H LEFT"))          # rated, no history yet
+        show = test_ui.AppTests.show_battery
+        show(self, app, 40, ChargeStatus.CHARGING)
+        self.assertEqual((tile.value, tile.arrow, tile.sub), ("40%", "▲", "CHARGING"))   # just plugged in
+        now = time.time()
+        with app.battery_history._lock:
+            app.battery_history._entries = [[now - (20 - k) * 60, 20 + k, "c", 1] for k in range(21)]
+        show(self, app, 40, ChargeStatus.CHARGING)
+        self.assertEqual(tile.arrow, "▲")
+        self.assertTrue(tile.sub.startswith("FULL IN ~") or tile.sub.startswith("~"), tile.sub)
+        show(self, app, 100, ChargeStatus.FULLY_CHARGED)
+        self.assertEqual((tile.arrow, tile.sub), ("", "CHARGED"))           # "FULLY CHARGED" does not fit
+        with app.state_lock:
+            app.asleep = True
+        app._sync_ui_from_state(silent=True)
+        self.assertEqual((tile.value, tile.arrow, tile.sub), ("zZ", "", ""))
+
+    def test_sidebar_battery_time_fits_the_tile(self):
+        from saga_pro.battery_estimate import Estimate
+        from saga_pro.ui.sidebar import battery_times
+        app = self.start(FakeMouse())
+        tile = app.sidebar.batt_tile
+        cases = [(ChargeStatus.NOT_CHARGING, Estimate("left", 85 * 3600, "use"), ("~3.5 D LEFT", "~3.5 D")),
+                 (ChargeStatus.CHARGING, Estimate("to_full", 25 * 60, "use"), ("FULL IN ~25 MIN", "~25 MIN")),
+                 (ChargeStatus.CHARGER_ERROR, None, ("CHARGER ERROR",))]
+        for charge, est, options in cases:
+            self.assertEqual(battery_times(charge, est), options)
+            tile.set("50%", sub=options)
+            self.assertIn(tile.sub, [o[:len(tile.sub)] for o in options])
+            self.assertLessEqual(app.ui.measure(tile.sub, "label"), tile._room)
 
     def test_scale_and_chips_edit_the_same_stage(self):
         app = self.start(FakeMouse())
@@ -178,9 +213,12 @@ class TrayPanelTests(unittest.TestCase):
     wait_idle = APP_HARNESS["wait_idle"]
 
     def open_panel(self, app):
-        with mock.patch.object(tk.Misc, "focus_force"):             # leave the test runner's focus alone
+        # Leave the test runner's focus alone, and do not close the panel when the focus moves on
+        # the desktop while the tests run (as it does when someone uses the PC meanwhile)
+        with mock.patch.object(tk.Misc, "focus_force"), mock.patch.object(app.tray_panel, "_check_focus"):
             app.tray_panel.toggle()
-        pump(app.root, 0.1)
+            pump(app.root, 0.1)
+        app.tray_panel._focus_job = None
         self.assertTrue(app.tray_panel.visible)
         return app.tray_panel
 

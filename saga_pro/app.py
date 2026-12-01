@@ -37,10 +37,10 @@ from .ui.battery_page import BatteryPage
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from .ui.performance_page import DEFAULT_COLORS, DEFAULT_DPIS, PerformancePage, StageChip
 from .ui.settings_page import SettingsPage
-from .ui.sidebar import Sidebar
+from .ui.sidebar import BATTERY_ARROWS, Sidebar, battery_times
 from .ui.tray_panel import TrayPanel
 from .battery_alerts import BatteryAlerts
-from .battery_estimate import BatteryHistory
+from .battery_estimate import BatteryHistory, Estimate
 from .click_filter import REPRESS_MS, ClickFilterProcess
 from .settings import LOW_ALERT_CHOICES, Settings
 from .mouse_memory import MouseMemory, fingerprint
@@ -1314,8 +1314,10 @@ class SagaProApp:
         if bat is not None and not asleep:
             charging = bat.charge == ChargeStatus.CHARGING
             color = theme.battery_color(bat.level, charging)
-            self.sidebar.set_battery(f"{bat.level}%", color)
-            estimate = self._battery_estimate_text(bat, table)
+            est = self._battery_estimate(bat, table)
+            estimate = est.text() if est else ""
+            self.sidebar.set_battery(f"{bat.level}%", color, BATTERY_ARROWS.get(bat.charge, ""),
+                                     battery_times(bat.charge, est))
             tip = f"Pulsefire Saga Pro · {bat.level}% ({bat.charge.label})"
             if estimate:
                 tip += f"\n{estimate}"
@@ -1334,7 +1336,8 @@ class SagaProApp:
         if table is not None and connected:
             color, stages = self._overlay_stages(table.active_stage)
             self.dpi_overlay.update_if_shown(table.active_stage, table.active_dpi, color, stages)
-            self.sidebar.set_dpi(f"{table.active_dpi}", color if isinstance(color, str) else rgb_to_hex(color))
+            self.sidebar.set_dpi(f"{table.active_dpi}", color if isinstance(color, str) else rgb_to_hex(color),
+                                 f"STAGE {table.active_stage + 1}")
         else:
             self.sidebar.set_dpi("--", None)
 
@@ -1373,9 +1376,12 @@ class SagaProApp:
         elif not silent and table is not None:
             self._set_status(f"Synced · {table.active_dpi} DPI · {table.polling_rate} Hz", kind="ok")
 
+    def _battery_estimate(self, bat: BatteryInfo, table: Optional[DpiTable]) -> Optional[Estimate]:
+        return self.battery_history.estimate(bat.level, bat.charge, table.polling_rate if table else None)
+
     def _battery_estimate_text(self, bat: BatteryInfo, table: Optional[DpiTable]) -> str:
         """'~3 days left', 'Full in ~25 min'... or '' when there is nothing to estimate."""
-        est = self.battery_history.estimate(bat.level, bat.charge, table.polling_rate if table else None)
+        est = self._battery_estimate(bat, table)
         return est.text() if est else ""
 
     # ---- writing ----------------------------------------------------------------------

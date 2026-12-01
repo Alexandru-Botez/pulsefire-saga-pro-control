@@ -14,7 +14,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - `Ctrl+1` to `Ctrl+4` switch the pages.
 
 ### Changed
-- **New look and layout**: a darker, flatter "telemetry" style with monospaced labels and colored LEDs for the stages. The window now has a sidebar (mouse, connection, battery, DPI, pages) and four pages: **Performance** (DPI and polling rate), **Lighting**, **Battery** and **Settings**.
+- **New look and layout**: a darker, flatter "telemetry" style with monospaced labels and colored LEDs for the stages. The window now has a sidebar (mouse, connection, battery with ▼ on battery or ▲ while charging and the time left or to full, DPI and stage, pages) and four pages: **Performance** (DPI and polling rate), **Lighting**, **Battery** and **Settings**.
 - The battery alerts moved to the Battery page; *Start with Windows*, on-screen DPI, the double-click filter and the diagnostics log to the Settings page.
 
 ## [1.2.0] - 2026-11-29

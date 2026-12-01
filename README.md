@@ -34,7 +34,7 @@ Closing the settings window (`X`) keeps the battery icon running in the system t
 To start minimized in the tray when Windows boots, switch on **Start with Windows** on the Settings page (or in the tray panel, or right-click the tray icon -> **Start with Windows**).
 
 ### The window
-The sidebar on the left shows the mouse, its connection, battery and current DPI, and switches between the pages (also with `Ctrl+1` to `Ctrl+4`):
+The sidebar on the left shows the mouse, its connection, the battery (▼ on battery, ▲ while charging, with the time left or to full) and the current DPI and stage, and switches between the pages (also with `Ctrl+1` to `Ctrl+4`):
 - **Performance**: the DPI stages and the polling rate. Drag a stage's marker along the DPI scale (or click it and use the arrow keys: `←` `→` 50 DPI, `PgUp` `PgDn` 500), or type the value in its box; click a stage to make it the active one, and its switch turns it on or off. **Apply live** tries the changes, **Save to mouse** keeps them in the mouse's memory.
 - **Lighting**: effects, colors, brightness and presets, previewed live on the mouse.
 - **Battery**: the level now, time left (or to full while charging), average drain per day, the last full charge, a chart of the level over 7, 14 or 30 days, the last charges, and the battery notifications.

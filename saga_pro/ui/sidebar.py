@@ -6,15 +6,21 @@ glance, the pages (Performance, Lighting, Battery, Settings), refresh and the ve
 from __future__ import annotations
 
 import tkinter as tk
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import icons, theme
+from ..battery_estimate import Estimate
+from ..device.protocol import ChargeStatus
 from ..version import __version__
 from .widgets import Button, StatusChip, Tooltip, Ui, led_image, make_label
 
 PAGES = ("PERFORMANCE", "LIGHTING", "BATTERY", "SETTINGS")
 NAV_H = 36
 PAD = 14
+TILE_H = 66
+
+# Next to the battery level: going down on battery, up while charging
+BATTERY_ARROWS = {ChargeStatus.NOT_CHARGING: "▼", ChargeStatus.CHARGING: "▲"}
 
 
 def short_connection(label: str) -> str:
@@ -22,6 +28,19 @@ def short_connection(label: str) -> str:
     text = label.replace("Wireless", "").replace("(Asleep)", "· Asleep").replace("Not Connected", "Offline")
     text = text.replace("Searching...", "Searching").replace("Connecting...", "Connecting")
     return " ".join(text.split()).upper()
+
+
+def battery_times(charge: ChargeStatus, est: Optional[Estimate]) -> Tuple[str, ...]:
+    """Line under the battery level, longest first (the tile shows the first that fits):
+    ('~3.5 D LEFT', '~3.5 D'), ('FULL IN ~25 MIN', '~25 MIN'), ('FULLY CHARGED', 'CHARGED')..."""
+    if est is None:
+        return (charge.label.upper(),)
+    if est.kind == "full":
+        return ("FULLY CHARGED", "CHARGED")
+    if est.seconds is None:
+        return ("CHARGING",) if est.kind == "to_full" else ("ESTIMATING", "--")
+    t = est.short().upper()
+    return (f"FULL IN {t}", t) if est.kind == "to_full" else (f"{t} LEFT", t)
 
 
 class NavItem(tk.Canvas):
@@ -91,25 +110,35 @@ class NavItem(tk.Canvas):
 
 
 class MiniTile(tk.Canvas):
-    """BATT / DPI read-out at the top of the sidebar."""
+    """BATT / DPI read-out at the top of the sidebar: label, value (with an arrow) and a line under it."""
 
-    def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = 52) -> None:
+    def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = TILE_H) -> None:
         self.ui = ui
         px = ui.px
         w, h = px(width), px(height)
         super().__init__(parent, width=w, height=h, bg=theme.SIDEBAR, highlightthickness=0, bd=0)
         self.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, px(6), theme.SURFACE, theme.SIDEBAR,
                                                             theme.BORDER, max(1, px(1))))
+        self._room = w - px(17)                 # for the line under the value: 10 px left, 7 right
         self._led = self.create_image(px(14), px(15), anchor="center")
         self._label = self.create_text(px(10), px(15), anchor="w", text=label, font=ui.font("label"),
                                        fill=theme.MUTED)
-        self._value = self.create_text(px(10), px(35), anchor="w", text="--", font=ui.font("stat"),
+        self._value = self.create_text(px(10), px(34), anchor="w", text="--", font=ui.font("stat"),
                                        fill=theme.MUTED)
+        self._arrow = self.create_text(px(10), px(35), anchor="w", text="", font=ui.font("mono"))
+        self._sub = self.create_text(px(10), px(53), anchor="w", text="", font=ui.font("label"),
+                                     fill=theme.TEXT_2)
         self._led_ref: Optional[tk.PhotoImage] = None
 
-    def set(self, value: str, color: str = theme.TEXT, led: Optional[str] = None) -> None:
+    def set(self, value: str, color: str = theme.TEXT, led: Optional[str] = None, arrow: str = "",
+            sub: Sequence[str] = ()) -> None:
+        """`sub`: the line under the value, longest first; the first that fits is shown."""
         px = self.ui.px
         self.itemconfigure(self._value, text=value, fill=color)
+        box = self.bbox(self._value)
+        self.coords(self._arrow, (box[2] if box else px(40)) + px(5), px(35))
+        self.itemconfigure(self._arrow, text=arrow, fill=color)
+        self.itemconfigure(self._sub, text=self._fit(sub))
         if led:
             self._led_ref = led_image(self.ui, 12, 6, led, glow=0.8)
             self.itemconfigure(self._led, image=self._led_ref)
@@ -119,9 +148,27 @@ class MiniTile(tk.Canvas):
             self.itemconfigure(self._led, image="")
             self.coords(self._label, px(10), px(15))
 
+    def _fit(self, options: Sequence[str]) -> str:
+        measure = self.ui.measure
+        for text in options:
+            if measure(text, "label") <= self._room:
+                return text
+        text = options[-1] if options else ""
+        while text and measure(text, "label") > self._room:
+            text = text[:-1]
+        return text
+
     @property
     def value(self) -> str:
         return self.itemcget(self._value, "text")
+
+    @property
+    def arrow(self) -> str:
+        return self.itemcget(self._arrow, "text")
+
+    @property
+    def sub(self) -> str:
+        return self.itemcget(self._sub, "text")
 
 
 class Sidebar:
@@ -182,8 +229,8 @@ class Sidebar:
     def set_connection(self, label: str, dot: str) -> None:
         self.conn_chip.set(short_connection(label), dot)
 
-    def set_battery(self, text: str, color: str) -> None:
-        self.batt_tile.set(text, color)
+    def set_battery(self, text: str, color: str, arrow: str = "", times: Sequence[str] = ()) -> None:
+        self.batt_tile.set(text, color, arrow=arrow, sub=times)
 
-    def set_dpi(self, text: str, led: Optional[str]) -> None:
-        self.dpi_tile.set(text, theme.TEXT if led else theme.MUTED, led)
+    def set_dpi(self, text: str, led: Optional[str], stage: str = "") -> None:
+        self.dpi_tile.set(text, theme.TEXT if led else theme.MUTED, led, sub=(stage,))
