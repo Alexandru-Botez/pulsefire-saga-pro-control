@@ -112,8 +112,7 @@ class LightingPageTests(unittest.TestCase):
         self.cfg = LightingConfig()                          # default presets, kept in memory only
         photo = tk.PhotoImage(master=self.root,
                               file=os.path.join(ROOT, "assets", f"header_mouse_{PREVIEW_IMAGE_HEIGHT}.png"))
-        self.page = LightingPage(self.root, self.ui, self.ctl, self.cfg, photo, A.LEFT_WIDTH, A.RIGHT_WIDTH,
-                                 A.COLUMN_GAP, A.CARD_PAD_X, A.ACTIONS_LIVE_WIDTH, A.SECTION_GAP)
+        self.page = LightingPage(self.root, self.ui, self.ctl, self.cfg, photo, A.PAGE_WIDTH, A.PAGE_HEIGHT)
         self.page.frame.pack()
         self.page.show()
         pump(self.root, 0.2)
@@ -530,8 +529,9 @@ class AppTests(unittest.TestCase):
     def test_battery_time_left_in_window_and_tray(self):
         app = self.start(FakeMouse())
         left = "~68 h of use left (rated)"                            # 76 % of 90 h, no history yet
-        self.assertEqual(app.estimate_label.cget("text"), left)
-        self.assertTrue(app.estimate_label.winfo_manager())
+        app.select_page(A.PAGE_BATTERY)
+        self.assertEqual(app.battery_page.left_tile.texts, ("TIME LEFT", "~68 h", "RATED · CONTINUOUS USE"))
+        self.assertEqual(app.battery_page.now_tile.texts, ("NOW", "76%", "3.90 V · 25 °C"))
         self.assertIn(left, app.tray.update.call_args[0][3])          # tooltip
         self.assertIn(left, app._build_tray_menu_spec().status_text)
         path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "battery_history.json")
@@ -547,7 +547,7 @@ class AppTests(unittest.TestCase):
         app = self.start(FakeMouse())
         log = self.start_log()
         app.tray.notify.assert_not_called()                           # 76 %: nothing to say
-        self.assertEqual(app.alert_btn.text, "Alert at 10%")          # default
+        self.assertEqual(app.battery_page.alert_var.get(), 10)        # default
         self.show_battery(app, 11, ChargeStatus.NOT_CHARGING)
         app.tray.notify.assert_not_called()
         self.show_battery(app, 10, ChargeStatus.NOT_CHARGING)
@@ -625,15 +625,11 @@ class AppTests(unittest.TestCase):
 
     def test_alert_level_chosen_in_the_window_is_kept(self):
         app = self.start(FakeMouse())
-        app.open_alert_menu()
-        pump(app.root, 0.1)
-        menu = app._alert_menu
-        self.assertEqual([r[0] for r in menu.rows], ["No low-battery alert", "Low battery at 5%",
-                                                     "Low battery at 10%", "Low battery at 15%", "When fully charged"])
-        self.assertEqual([r[1] for r in menu.rows], [False, False, True, False, True])
-        menu.choose(menu.rows[3][2])                                  # 15 %
-        self.assertFalse(menu.alive)
-        self.assertEqual(app.alert_btn.text, "Alert at 15%")
+        page = app.battery_page
+        self.assertEqual([t for _, t in page.alert_seg._opts], ["OFF", "5%", "10%", "15%"])
+        self.assertEqual((page.alert_var.get(), page.full_var.get()), (10, True))
+        page.alert_seg._select(3)                                     # 15 %, as a click on it
+        self.assertEqual(page.alert_var.get(), 15)
         self.assertEqual(app._build_tray_menu_spec().low_alert, 15)
         self.show_battery(app, 15, ChargeStatus.NOT_CHARGING)
         self.assertEqual(app.tray.notify.call_args[0][0], "Mouse battery low: 15%")
@@ -644,8 +640,8 @@ class AppTests(unittest.TestCase):
     def test_alerts_off(self):
         app = self.start(FakeMouse())
         app.set_low_alert(0)                                          # as from the tray menu
-        self.assertEqual(app.alert_btn.text, "Alerts off")
-        self.assertIn("No notification when the battery is low", app._alert_tip())
+        self.assertEqual(app.battery_page.alert_var.get(), 0)         # the Battery page follows
+        self.assertEqual(app.battery_page.alert_seg._selected_index(), 0)
         self.show_battery(app, 3, ChargeStatus.NOT_CHARGING)
         app.tray.notify.assert_not_called()
 
@@ -656,6 +652,7 @@ class AppTests(unittest.TestCase):
         app.tray.notify.assert_called_once_with("Mouse fully charged", "100% · you can unplug the cable.")
         app.toggle_full_alert()
         self.assertFalse(app._build_tray_menu_spec().full_alert)
+        self.assertFalse(app.battery_page.full_var.get())
         self.show_battery(app, 98, ChargeStatus.NOT_CHARGING)
         self.show_battery(app, 99, ChargeStatus.CHARGING)
         self.show_battery(app, 100, ChargeStatus.FULLY_CHARGED)

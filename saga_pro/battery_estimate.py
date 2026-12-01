@@ -26,7 +26,7 @@ import statistics
 import threading
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import diagnostics
 from .device.protocol import ChargeStatus
@@ -90,6 +90,20 @@ class Estimate:
             return f"{used} of use left (rated)"
         return f"{format_duration(self.seconds)} left"
 
+    def short(self) -> str:
+        """Compact value for a read-out tile: '~3.5 d', '~68 h', '~25 min', 'Full', '--'."""
+        if self.kind == "full":
+            return "Full"
+        if self.seconds is None:
+            return "--"
+        minutes = max(0.0, self.seconds) / 60
+        if minutes < 60:
+            return f"~{max(1, int(round(minutes)))} min"
+        hours = minutes / 60
+        if hours < 48 or self.source == "rated":
+            return f"~{int(round(hours))} h"
+        return f"~{round(hours / 12) / 2:g} d"
+
 
 def format_duration(seconds: float, fine: bool = False) -> str:
     """Rounded on purpose: '~45 min', '~7 h', '~1 day 6 h', '~3.5 days'. `fine` (charging)
@@ -110,6 +124,17 @@ def format_duration(seconds: float, fine: bool = False) -> str:
         return f"~{days} day" if not h else f"~{days} day {h} h"
     days = round(hours / 12) / 2
     return f"~{days:g} days"
+
+
+@dataclass
+class Charge:
+    """One time the mouse was charged."""
+    start: float                  # when charging was first seen
+    from_level: int
+    to_level: int
+    took: Optional[float]         # seconds to the highest level (None: still charging)
+    unplugged: Optional[float]    # when it went back on battery (None: still on the cable)
+    lasted: Optional[float]       # seconds on battery until the next charge (None: not charged since)
 
 
 class BatteryHistory:
@@ -192,6 +217,81 @@ class BatteryHistory:
         if kind == CHARGING:
             return Estimate("to_full", self._seconds_to_full(entries, level), "use")
         return None
+
+    # ---- history, for the Battery page ------------------------------------------------
+
+    def entries(self) -> List[list]:
+        with self._lock:
+            return [list(e) for e in self._entries]
+
+    def level_series(self, now: Optional[float] = None, days: int = 14,
+                     per_day: int = 4) -> List[Tuple[float, Optional[int], bool]]:
+        """The level over the last `days`, in `per_day` slots a day, oldest first:
+        (slot start, level at the end of the slot or None before the history starts,
+        charging during the slot). Levels are only written down when they change, so a
+        slot without readings keeps the level before it."""
+        now = time.time() if now is None else now
+        entries = self.entries()
+        step = 86400.0 / per_day
+        start = now - days * 86400.0
+        out: List[Tuple[float, Optional[int], bool]] = []
+        i = 0
+        level: Optional[int] = None
+        kind = ""
+        while i < len(entries) and entries[i][0] < start:
+            level, kind = entries[i][1], entries[i][2]
+            i += 1
+        for k in range(days * per_day):
+            t0 = start + k * step
+            t1 = t0 + step
+            charging = kind == CHARGING
+            while i < len(entries) and entries[i][0] < t1:
+                level, kind = entries[i][1], entries[i][2]
+                charging = charging or kind == CHARGING
+                i += 1
+            out.append((t0, level, charging))
+        return out
+
+    def drain_per_day(self, now: Optional[float] = None) -> Optional[float]:
+        """Average percent used per day over the last 14 days (None: not enough data yet)."""
+        now = time.time() if now is None else now
+        per_pct = self._discharge_seconds_per_pct(self.entries(), now)
+        return None if per_pct is None else 86400.0 / per_pct
+
+    def last_full(self) -> Optional[float]:
+        """When the battery was last seen full (100 % or "fully charged")."""
+        for e in reversed(self.entries()):
+            if e[2] == FULL or e[1] >= 100:
+                return e[0]
+        return None
+
+    def charges(self, limit: int = 5) -> List[Charge]:
+        """The last `limit` charges, newest first."""
+        entries = self.entries()
+        sessions: List[Tuple[int, int]] = []      # [first, last] entry index of each charge
+        i = 0
+        while i < len(entries):
+            if entries[i][2] in (CHARGING, FULL):
+                j = i
+                while j + 1 < len(entries) and entries[j + 1][2] in (CHARGING, FULL):
+                    j += 1
+                if any(e[2] == CHARGING for e in entries[i:j + 1]):
+                    sessions.append((i, j))
+                i = j + 1
+            else:
+                i += 1
+        out: List[Charge] = []
+        for n, (a, b) in enumerate(sessions):
+            run = entries[a:b + 1]
+            top = max(e[1] for e in run)
+            reached = next(e[0] for e in run if e[1] == top or e[2] == FULL)
+            still = b == len(entries) - 1 and run[-1][2] == CHARGING
+            unplugged = entries[b + 1][0] if b + 1 < len(entries) else None
+            nxt = sessions[n + 1][0] if n + 1 < len(sessions) else None
+            lasted = (entries[nxt][0] - unplugged) if (nxt is not None and unplugged is not None) else None
+            out.append(Charge(run[0][0], run[0][1], top, None if still else reached - run[0][0],
+                              unplugged, lasted))
+        return list(reversed(out))[:limit]
 
     @staticmethod
     def _runs(entries: List[list], kind: str) -> List[List[list]]:

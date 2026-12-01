@@ -1,0 +1,260 @@
+"""The window's sidebar and pages, the DPI scale and the tray panel (with a fake mouse)."""
+
+import time
+import tkinter as tk
+import unittest
+from unittest import mock
+
+from saga_pro import app as A
+from saga_pro.battery_estimate import BatteryHistory
+from saga_pro.device.protocol import ChargeStatus
+from saga_pro.ui.dpi_scale import DpiScale
+from saga_pro.ui.widgets import Ui
+from tests import test_ui
+from tests.test_ui import HAVE_TK, FakeMouse, TkErrors, click, drag, pump
+
+# The app harness of test_ui (its class itself is not imported, or its tests would run twice)
+APP_HARNESS = dict(start=test_ui.AppTests.start, tearDown=test_ui.AppTests.tearDown,
+                   wait_idle=test_ui.AppTests.wait_idle)
+
+
+@unittest.skipUnless(HAVE_TK, "Tk is not available")
+class DpiScaleTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.addCleanup(self.root.destroy)
+        self.errors = TkErrors(self.root)
+        self.ui = Ui(self.root)
+        self.changes = []
+        self.scale = DpiScale(self.root, self.ui, 700, lambda i, d, final: self.changes.append((i, d, final)))
+        self.scale.pack()
+        self.stages = [(400, "#FF0000", True), (800, "#0000FF", True), (1600, "#FFFF00", True),
+                       (3200, "#00FF00", True), (6400, "#FFFFFF", False)]
+        self.scale.set_stages(self.stages, 1)
+        pump(self.root, 0.1)
+
+    def tearDown(self):
+        self.assertEqual(self.errors.errors, [])
+
+    def test_markers_sit_on_a_log_scale(self):
+        xs = [self.scale.marker_x(i) for i in range(5)]
+        steps = [b - a for a, b in zip(xs, xs[1:])]
+        for s in steps:                                   # each stage doubles: equal steps
+            self.assertAlmostEqual(s, steps[0], delta=1.0)
+        self.assertEqual(self.scale._dpi(xs[2]), 1600)
+
+    def test_dragging_a_marker_changes_that_stage_only(self):
+        y = self.ui.px(44)
+        drag(self.scale, self.scale.marker_x(3), y, self.scale.marker_x(3) + self.ui.px(40))
+        self.assertTrue(self.changes)
+        self.assertTrue(all(i == 3 for i, _, _ in self.changes))
+        self.assertTrue(self.changes[-1][2])                         # the release is final
+        self.assertGreater(self.changes[-1][1], 3200)
+        self.assertEqual(self.scale._dpi(self.scale.marker_x(3)), self.changes[-1][1])
+        self.assertEqual(self.scale._active, 1)                      # still the active stage
+
+    def test_a_press_away_from_the_markers_does_nothing(self):
+        x = (self.scale.marker_x(1) + self.scale.marker_x(2)) / 2
+        click(self.scale, x, self.ui.px(44))
+        self.assertEqual(self.changes, [])
+
+    def test_keyboard_moves_the_active_marker(self):
+        self.scale.focus_force()
+        pump(self.root, 0.05)
+        self.scale._nudge(1)
+        self.assertEqual(self.changes[-1], (1, 850, True))
+        self.scale._nudge(-10)
+        self.assertEqual(self.changes[-1], (1, 350, True))
+        self.scale._cycle(1)                    # Up: the next marker by DPI (stage 1 is at 400 now)
+        self.scale._nudge(1)
+        self.assertEqual(self.changes[-1], (0, 450, True))
+
+    def test_close_labels_go_on_two_rows(self):
+        self.scale.set_stages([(800, "#FF0000", True), (850, "#0000FF", True), (1600, "#FFFF00", True),
+                               (3200, "#00FF00", True), (6400, "#FFFFFF", True)], 0)
+        rows = self.scale._label_rows()
+        self.assertNotEqual(rows[0], rows[1])
+
+
+@unittest.skipUnless(HAVE_TK, "Tk is not available")
+class WindowPagesTests(unittest.TestCase):
+    start = APP_HARNESS["start"]
+    tearDown = APP_HARNESS["tearDown"]
+    wait_idle = APP_HARNESS["wait_idle"]
+
+    def test_sidebar_switches_pages(self):
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        pump(app.root, 0.2)
+        self.assertTrue(app.sidebar.items[0].selected)
+        click(app.sidebar.items[2], 20, 10)                          # Battery
+        pump(app.root, 0.05)
+        self.assertEqual(app.page_var.get(), A.PAGE_BATTERY)
+        self.assertTrue(app.sidebar.items[2].selected and not app.sidebar.items[0].selected)
+        app.root.event_generate("<Control-Key-2>")
+        pump(app.root, 0.05)
+        self.assertEqual(app.page_var.get(), A.PAGE_LIGHTING)
+        self.assertTrue(app.lighting_page._visible)
+        app.select_page(A.PAGE_SETTINGS)
+        self.assertFalse(app.lighting_page._visible)                 # the animation stops
+        app.hide_window()
+
+    def test_sidebar_shows_the_mouse(self):
+        app = self.start(FakeMouse())
+        self.assertEqual(app.sidebar.conn_chip.text, "WIRED USB-C")
+        self.assertEqual(app.sidebar.batt_tile.value, "76%")
+        self.assertEqual(app.sidebar.dpi_tile.value, "800")
+
+    def test_scale_and_chips_edit_the_same_stage(self):
+        app = self.start(FakeMouse())
+        page = app.performance_page
+        page.flush()
+        self.assertEqual(page.hero_dpi.cget("text"), "800")
+        page._on_scale(1, 1200, True)                                # as a drag of stage 2's marker
+        page.flush()
+        self.assertEqual(app.stage_rows[1].dpi, 1200)
+        self.assertEqual(app.stage_rows[1].dpi_text.get(), "1200")
+        self.assertEqual(page.hero_dpi.cget("text"), "1,200")
+        pump(app.root)
+        self.assertTrue(app.apply_live_btn.enabled)
+        app.stage_rows[3].set_dpi(4000)                              # typed in the chip
+        page.flush()
+        self.assertEqual(page.scale._stages[3][0], 4000)
+        app.stage_rows[3]._pick_active()                             # a click on the chip
+        page.flush()
+        self.assertEqual(app.active_stage_var.get(), 3)
+        self.assertEqual(page.hero_stage.cget("text"), "DPI · STAGE 4")
+
+    def test_polling_interval(self):
+        app = self.start(FakeMouse())
+        page = app.performance_page
+        self.assertEqual(page.interval_label.cget("text"), "EVERY 1 MS")
+        page.polling_seg._select(5)                                  # 4000 Hz
+        self.assertEqual(page.interval_label.cget("text"), "EVERY 0.25 MS")
+        pump(app.root)
+        self.assertTrue(app.apply_live_btn.enabled)
+
+    def test_battery_page_history(self):
+        app = self.start(FakeMouse())
+        now = time.time()
+        hist = app.battery_history
+        with hist._lock:
+            hist._entries = [[now - 3 * 86400 + 60 + k * 3600, 90 - k, "d", 1] for k in range(40)]
+            t = now - 3 * 86400 + 40 * 3600
+            hist._entries += [[t + k * 60, 50 + k, "c", 1] for k in range(51)]
+            hist._entries += [[t + 51 * 60, 100, "f", 1], [t + 2 * 3600, 100, "d", 1], [now - 600, 76, "d", 1]]
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        self.assertEqual(page.state_label.cget("text"), "▼ DISCHARGING")
+        self.assertEqual(page.drain_tile.texts[1], "22 %/d")          # 63 % in 69 h
+        self.assertEqual(page.chart.bars, 4 * 3)                     # since the history starts, 3 days ago
+        self.assertEqual(len(page.charge_rows), 1)
+        date, charge, took, lasted = page.charge_rows[0]
+        self.assertEqual((charge, took), ("50% → 100%", "50 MIN"))
+        self.assertTrue(lasted.endswith("SO FAR"))
+        page.range_seg._select(0)                                    # 7 days
+        self.assertEqual(page.chart_title.cget("text"), "LEVEL · LAST 7 DAYS")
+
+    def test_settings_page_shows_the_filter_count(self):
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        app.select_page(A.PAGE_SETTINGS)
+        page = app.settings_page
+        self.assertFalse(page.filter_count.winfo_manager())          # filter off
+        with mock.patch.object(app.click_filter, "start"):
+            app.toggle_click_filter()
+        app._click_filter_blocked(3)
+        self.assertIn("3", page.filter_count.cget("text"))
+        with mock.patch.object(app.click_filter, "stop"):
+            app.toggle_click_filter()
+        self.assertFalse(page.filter_count.winfo_manager())
+        app.hide_window()
+
+
+@unittest.skipUnless(HAVE_TK, "Tk is not available")
+class TrayPanelTests(unittest.TestCase):
+    start = APP_HARNESS["start"]
+    tearDown = APP_HARNESS["tearDown"]
+    wait_idle = APP_HARNESS["wait_idle"]
+
+    def open_panel(self, app):
+        with mock.patch.object(tk.Misc, "focus_force"):             # leave the test runner's focus alone
+            app.tray_panel.toggle()
+        pump(app.root, 0.1)
+        self.assertTrue(app.tray_panel.visible)
+        return app.tray_panel
+
+    def test_click_opens_and_double_click_opens_the_window(self):
+        app = self.start(FakeMouse())
+        kwargs = A.WindowsTrayIcon.call_args.kwargs
+        with mock.patch.object(tk.Misc, "focus_force"):
+            kwargs["on_click"]()
+            pump(app.root, 0.1)
+            self.assertTrue(app.tray_panel.visible)
+            kwargs["on_open"]()                                      # the double click that follows
+            pump(app.root, 0.3)
+        self.assertFalse(app.tray_panel.visible)
+        self.assertTrue(app._window_visible())
+        app.hide_window()
+
+    def test_panel_shows_the_mouse(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        self.assertEqual(panel.level_label.cget("text"), "76%")
+        self.assertEqual(panel.cells.lit, 15)
+        self.assertEqual([c.text for c in panel.stages], ["400", "800", "1600", "3200", "6400"])
+        self.assertEqual(panel.poll_var.get(), 1000)
+        self.assertEqual(panel.filter_hint.cget("text"), "OFF")
+        panel.hide()
+
+    def test_stage_and_polling_are_written_and_saved(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        panel._pick_stage(2)
+        self.wait_idle(app)
+        self.assertEqual(self.mouse.writes[-1], ("dpi", True))
+        self.assertEqual(self.mouse.table.active_stage, 2)
+        self.assertEqual(panel.stages[2]._state[3], True)            # the panel follows
+        panel.poll_seg._select(4)                                    # 2000 Hz
+        self.wait_idle(app)
+        self.assertEqual(self.mouse.table.polling_rate, 2000)
+        panel.hide()
+
+    def test_lights_switch_saves_to_the_mouse(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        panel.lights_var.set(False)
+        panel._on_lights()
+        self.wait_idle(app)
+        self.assertIn(("off", A.SAVED_SLOT), self.mouse.writes)
+        self.assertFalse(app.light_cfg.enabled)
+        self.assertFalse(app.lighting_page.enabled_var.get())
+        self.assertEqual(panel.lights_hint.cget("text"), "OFF")
+        panel.hide()
+
+    def test_closes_on_escape_and_a_click_on_the_icon_does_not_reopen_it(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        self.assertTrue(panel.top.bind("<Escape>"))
+        panel.hide()                                                 # what Esc and a lost focus do
+        self.assertFalse(panel.visible)
+        panel.toggle()                                               # the click that closed it
+        self.assertFalse(panel.visible)
+        panel._closed_at -= 1
+        self.open_panel(app)
+        panel.hide()
+
+    def test_tray_icon_click_and_double_click(self):
+        from saga_pro.ui import tray_icon as T
+        calls = []
+        tray = T.WindowsTrayIcon(on_open=lambda: calls.append("open"), on_refresh=lambda: None,
+                                 on_select_dpi=lambda i: None, on_select_polling=lambda r: None,
+                                 on_toggle_startup=lambda: None, on_exit=lambda: None, get_menu_spec=lambda: None,
+                                 on_click=lambda: calls.append("click"))
+        for event in (T.WM_LBUTTONUP, T.WM_LBUTTONDBLCLK, T.WM_LBUTTONUP, T.WM_LBUTTONUP):
+            tray._wndproc(1, T.WM_TRAY, 0, event)
+        self.assertEqual(calls, ["click", "open", "click"])         # the up that ends the double click is skipped
+
+
+if __name__ == "__main__":
+    unittest.main()

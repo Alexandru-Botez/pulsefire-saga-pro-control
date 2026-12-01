@@ -149,35 +149,99 @@ def chip_glyph(size: int, color) -> Image:
     return img
 
 
-def _bell(n: float):
-    return sd_union(
-        sd_round_rect(n * 0.27, n * 0.16, n * 0.73, n * 0.74, n * 0.23),     # dome
-        sd_round_rect(n * 0.14, n * 0.60, n * 0.86, n * 0.74, n * 0.07),     # flared rim
-        sd_circle(n * 0.5, n * 0.83, n * 0.09),                              # clapper
-        sd_circle(n * 0.5, n * 0.14, n * 0.06),                              # knob
-    )
+# --------------------------------------------------------------------------- navigation glyphs
+# Line icons for the sidebar and the tray panel: (size px, color) -> Image, like chip_glyph.
+
+def _stroke(n: int) -> float:
+    return max(1.0, n * 0.085)
 
 
-def bell_glyph(size: int, color) -> Image:
-    """A bell: battery notifications are on."""
+def target_glyph(size: int, color) -> Image:
+    """A crosshair: the Performance page (DPI, polling)."""
     n = int(size)
     img = Image(n, n)
-    img.fill(_bell(n), color)
+    c, w = n / 2.0, _stroke(n)
+    img.fill(sd_subtract(sd_circle(c, c, n * 0.34), sd_circle(c, c, n * 0.34 - w)), color)
+    img.fill(sd_circle(c, c, max(1.0, n * 0.08)), color)
+    r = w / 2.0
+    for a, b in (((c, n * 0.04), (c, n * 0.24)), ((c, n * 0.76), (c, n * 0.96)),
+                 ((n * 0.04, c), (n * 0.24, c)), ((n * 0.76, c), (n * 0.96, c))):
+        img.fill(sd_segment(a[0], a[1], b[0], b[1], r), color)
     return img
 
 
-def bell_off_glyph(size: int, color) -> Image:
-    """The bell crossed out, with a gap around the slash: battery notifications are off."""
+def spark_glyph(size: int, color) -> Image:
+    """A four-pointed spark with a small one beside it: the Lighting page."""
     n = int(size)
     img = Image(n, n)
-    w = max(1.0, n * 0.065)
-    slash = (n * 0.12, n * 0.10, n * 0.88, n * 0.90)
-    img.fill(sd_subtract(_bell(n), sd_segment(*slash, w * 2.4)), color)
-    img.fill(sd_segment(*slash, w), color)
+
+    def star(cx: float, cy: float, R: float):
+        k = R * 0.26
+        pts = [(cx, cy - R), (cx + k, cy - k), (cx + R, cy), (cx + k, cy + k),
+               (cx, cy + R), (cx - k, cy + k), (cx - R, cy), (cx - k, cy - k)]
+
+        def f(px: float, py: float) -> float:
+            # Signed distance to the polygon (even-odd inside test + edge distance).
+            inside = False
+            d = 1e9
+            for i in range(len(pts)):
+                ax, ay = pts[i]
+                bx, by = pts[i - 1]
+                if (ay > py) != (by > py) and px < (bx - ax) * (py - ay) / (by - ay) + ax:
+                    inside = not inside
+                ex, ey = bx - ax, by - ay
+                t = max(0.0, min(1.0, ((px - ax) * ex + (py - ay) * ey) / (ex * ex + ey * ey)))
+                qx, qy = ax + ex * t - px, ay + ey * t - py
+                d = min(d, (qx * qx + qy * qy) ** 0.5)
+            return -d if inside else d
+        return f
+
+    img.fill(star(n * 0.42, n * 0.56, n * 0.38), color)
+    img.fill(star(n * 0.80, n * 0.20, n * 0.16), color)
     return img
 
 
-GLYPHS = {"chip": chip_glyph, "bell": bell_glyph, "bell_off": bell_off_glyph}
+def battery_glyph(size: int, color) -> Image:
+    """A battery lying down, half full: the Battery page."""
+    n = int(size)
+    img = Image(n, n)
+    w = _stroke(n)
+    x0, x1, y0, y1 = n * 0.06, n * 0.84, n * 0.28, n * 0.72
+    img.fill(sd_inner_stroke(sd_round_rect(x0, y0, x1, y1, n * 0.09), w), color)
+    img.fill(sd_round_rect(x1 + n * 0.02, n * 0.42, n * 0.95, n * 0.58, n * 0.03), color)
+    g = w + max(1.0, n * 0.06)
+    img.fill(sd_round_rect(x0 + g, y0 + g, x0 + (x1 - x0) * 0.55, y1 - g, n * 0.03), color)
+    return img
+
+
+def sliders_glyph(size: int, color) -> Image:
+    """Three slider lines with knobs: the Settings page."""
+    n = int(size)
+    img = Image(n, n)
+    w = _stroke(n)
+    for y, k in ((0.22, 0.66), (0.5, 0.32), (0.78, 0.56)):
+        yy = n * y
+        knob = sd_circle(n * k, yy, n * 0.11)
+        img.fill(sd_subtract(sd_segment(n * 0.08, yy, n * 0.92, yy, w / 2.0), sd_circle(n * k, yy, n * 0.11 + w)), color)
+        img.fill(sd_subtract(knob, sd_circle(n * k, yy, n * 0.11 - w)), color)
+    return img
+
+
+def open_glyph(size: int, color) -> Image:
+    """A window with an arrow leaving it: "open the full window"."""
+    n = int(size)
+    img = Image(n, n)
+    w = _stroke(n)
+    r = w / 2.0
+    frame = sd_inner_stroke(sd_round_rect(n * 0.10, n * 0.18, n * 0.82, n * 0.90, n * 0.10), w)
+    img.fill(sd_subtract(frame, sd_round_rect(n * 0.46, 0, n, n * 0.54, 0)), color)
+    img.fill(sd_segment(n * 0.44, n * 0.56, n * 0.88, n * 0.12, r), color)
+    img.fill(sd_segment(n * 0.58, n * 0.12, n * 0.88, n * 0.12, r), color)
+    img.fill(sd_segment(n * 0.88, n * 0.12, n * 0.88, n * 0.42, r), color)
+    return img
+
+
+NAV_GLYPHS = (target_glyph, spark_glyph, battery_glyph, sliders_glyph)
 
 
 def stage_dot(size: int, color, ring=None) -> Image:

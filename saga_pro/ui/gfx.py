@@ -112,29 +112,6 @@ def sd_inner_stroke(shape: Sdf, width: float) -> Sdf:
     return lambda px, py: max(shape(px, py), -(shape(px, py) + width))
 
 
-def sd_arc(cx: float, cy: float, radius: float, width: float, start_deg: float, sweep_deg: float) -> Sdf:
-    """Round-capped arc. Angles are clockwise from 12 o'clock."""
-    half = width / 2.0
-    if sweep_deg >= 359.999:
-        hyp = math.hypot
-        return lambda px, py: abs(hyp(px - cx, py - cy) - radius) - half
-    start = math.radians(start_deg) % math.tau
-    sweep = math.radians(max(0.0, sweep_deg))
-    a0, a1 = start, start + sweep
-    c0 = (cx + radius * math.sin(a0), cy - radius * math.cos(a0))
-    c1 = (cx + radius * math.sin(a1), cy - radius * math.cos(a1))
-    hyp, atan2, tau = math.hypot, math.atan2, math.tau
-
-    def f(px: float, py: float) -> float:
-        dx, dy = px - cx, py - cy
-        ang = (atan2(dx, -dy) - start) % tau
-        if ang <= sweep:
-            return abs(hyp(dx, dy) - radius) - half
-        return min(hyp(px - c0[0], py - c0[1]), hyp(px - c1[0], py - c1[1])) - half
-
-    return f
-
-
 # --------------------------------------------------------------------------- image
 
 class Image:
@@ -307,55 +284,6 @@ def rounded_rect_pixels(width: int, height: int, radius: float, fill, background
     for y in range(half_rows, h):
         rows[y] = rows[h - 1 - y]
     return b"".join(rows), channels
-
-
-def ring_gauge_pixels(size: int, radius: float, width: float, fraction: float, color, track,
-                      background) -> bytes:
-    """
-    Opaque RGB circular gauge: full `track` ring plus a round-capped `color` arc that starts
-    at 12 o'clock and sweeps clockwise by `fraction`. Only the ring band is evaluated.
-    """
-    n = int(size)
-    c = n / 2.0
-    kr, kg, kb = as_rgb(background)
-    tr, tg, tb = as_rgb(track)
-    ar, ag, ab = as_rgb(color)
-    half = width / 2.0
-    frac = max(0.0, min(1.0, fraction))
-    arc = sd_arc(c, c, radius, width, 0.0, frac * 360.0) if frac > 0 else None
-    bg_px = bytes((kr, kg, kb))
-    outer = radius + half + 1.0
-    inner = max(0.0, radius - half - 1.0)
-    rows = []
-    hyp = math.hypot
-    for y in range(n):
-        py = y + 0.5
-        dy = py - c
-        if abs(dy) > outer:
-            rows.append(bg_px * n)
-            continue
-        row = bytearray(bg_px * n)
-        xo = math.sqrt(max(0.0, outer * outer - dy * dy))
-        spans = [(c - xo, c + xo)]
-        if abs(dy) < inner:
-            xi = math.sqrt(inner * inner - dy * dy)
-            spans = [(c - xo, c - xi), (c + xi, c + xo)]
-        for s0, s1 in spans:
-            for x in range(max(0, int(s0) - 1), min(n, int(math.ceil(s1)) + 1)):
-                px_ = x + 0.5
-                ct = coverage(abs(hyp(px_ - c, dy) - radius) - half)
-                ca = coverage(arc(px_, py)) if arc is not None else 0.0
-                if ct <= 0.0 and ca <= 0.0:
-                    continue
-                r = kr + (tr - kr) * ct
-                g = kg + (tg - kg) * ct
-                b = kb + (tb - kb) * ct
-                r += (ar - r) * ca
-                g += (ag - g) * ca
-                b += (ab - b) * ca
-                row[x * 3:x * 3 + 3] = bytes((int(round(r)), int(round(g)), int(round(b))))
-        rows.append(bytes(row))
-    return b"".join(rows)
 
 
 # --------------------------------------------------------------------------- encoders

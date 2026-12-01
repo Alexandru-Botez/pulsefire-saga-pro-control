@@ -7,7 +7,15 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 ## [Unreleased]
 
 ### Added
-- **Double-click filter** for a worn switch that sometimes clicks twice when pressed once: a second press less than 20 ms after the release, faster than any finger, is dropped. Off by default; switch it on at the top of the polling rate card or in the tray menu. Works for every mouse on the PC; its tooltip counts the double clicks it blocked.
+- **Double-click filter** for a worn switch that sometimes clicks twice when pressed once: a second press less than 20 ms after the release, faster than any finger, is dropped. Off by default; switch it on on the Settings page, in the tray panel or in the tray menu. Works for every mouse on the PC; the Settings page and the tray panel count the double clicks it blocked.
+- **Battery page**: the level now, time left (or to full), average drain per day and the last full charge; a chart of the level over the last 7, 14 or 30 days (charging shown in blue); the last charges, how long each took and how long it lasted; and the battery notifications.
+- **Tray panel**: a click on the tray icon opens a small panel with the battery and time left, the DPI stages, the polling rate and switches for the double-click filter, on-screen DPI, the lights and *Start with Windows*. A double click still opens the window, right-click the menu.
+- **DPI scale**: all the stages are markers on one scale (200–26,000) in their LED colors; drag them, or use the arrow and Page keys. Quick-set buttons (400, 800, 1600, 3200) for the active stage.
+- `Ctrl+1` to `Ctrl+4` switch the pages.
+
+### Changed
+- **New look and layout**: a darker, flatter "telemetry" style with monospaced labels and colored LEDs for the stages. The window now has a sidebar (mouse, connection, battery, DPI, pages) and four pages: **Performance** (DPI and polling rate), **Lighting**, **Battery** and **Settings**.
+- The battery alerts moved to the Battery page; *Start with Windows*, on-screen DPI, the double-click filter and the diagnostics log to the Settings page.
 
 ## [1.2.0] - 2026-11-29
 

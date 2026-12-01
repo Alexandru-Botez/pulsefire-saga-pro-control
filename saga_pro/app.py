@@ -1,11 +1,13 @@
 """
 Pulsefire Saga Pro Control — lightweight NGENUITY replacement for Windows.
 Features:
-  - Live Windows system tray battery percentage icon & rich hover tooltip
+  - Live Windows system tray battery percentage icon & rich hover tooltip; a click opens a
+    quick panel (battery, DPI stage, polling rate, switches)
   - DPI stages (200–26,000 in 50 DPI steps, up to 5 stages + indicator colors)
   - Polling rate (125 / 250 / 500 / 1000 / 2000 / 4000 Hz)
   - Live apply AND save to mouse onboard memory
   - Scroll-wheel LED: on/off, brightness, effects and presets (Lighting page)
+  - Battery page: level history, average use, past charges, notifications
   - Optional Start with Windows (standard Startup shortcut)
   - Optional double-click filter for a worn switch (click_filter.py)
 """
@@ -27,12 +29,16 @@ import winreg
 
 from . import diagnostics
 from .ui import icons, theme
-from .ui.color_picker import open_color_popover
 from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
 from .lighting import (LightingConfig, Preset, color_at, frames_for, load_config, loop_seconds,
                       save_config)
 from .ui.dpi_overlay import DpiOverlay
+from .ui.battery_page import BatteryPage
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
+from .ui.performance_page import DEFAULT_COLORS, DEFAULT_DPIS, PerformancePage, StageChip
+from .ui.settings_page import SettingsPage
+from .ui.sidebar import Sidebar
+from .ui.tray_panel import TrayPanel
 from .battery_alerts import BatteryAlerts
 from .battery_estimate import BatteryHistory
 from .click_filter import REPRESS_MS, ClickFilterProcess
@@ -61,24 +67,7 @@ from .device.protocol import (
 from .ui.gfx import hex_to_rgb, rgb_to_hex
 from .ui.tray_icon import TrayMenuSpec, WindowsTrayIcon
 from .version import __version__
-from .ui.widgets import (
-    BatteryRing,
-    Button,
-    Card,
-    ColorDot,
-    LogSlider,
-    NumberField,
-    PopupMenu,
-    RadioDot,
-    Segmented,
-    StatTile,
-    StatusChip,
-    Toggle,
-    Tooltip,
-    Ui,
-    cancel_after,
-    make_label,
-)
+from .ui.widgets import Ui, cancel_after, make_label
 
 APP_NAME = "Pulsefire Saga Pro Control"
 APP_USER_MODEL_ID = "HyperX.PulsefireSagaProControl"
@@ -102,29 +91,26 @@ WINDOW_FIX_DELAY_MS = 300    # a window smaller than its content is put back aft
 WINDOW_FIX_MIN_GAP_S = 10    # ...at most this often, so the app never fights Windows in a loop
 CLICK_FILTER_RESTARTS = 3    # the double-click filter process ended by itself: started again...
 CLICK_FILTER_RESTART_MS = 2000   # ...this long after
-PAGE_DASHBOARD, PAGE_LIGHTING = 0, 1
+# Pages of the window, in the order of the sidebar
+PAGE_DASHBOARD, PAGE_LIGHTING, PAGE_BATTERY, PAGE_SETTINGS = 0, 1, 2, 3
+PAGE_PERFORMANCE = PAGE_DASHBOARD
 
-# Two-column dashboard (96-DPI pixels; scaled with the display):
-# left = battery, polling rate, startup · right = DPI stages and the apply buttons.
-LEFT_WIDTH = 300
-RIGHT_WIDTH = 580
-COLUMN_GAP = 16
-CONTENT_WIDTH = LEFT_WIDTH + COLUMN_GAP + RIGHT_WIDTH
-CARD_PAD_X = 20
-LEFT_INNER_WIDTH = LEFT_WIDTH - 2 * CARD_PAD_X
-INNER_WIDTH = RIGHT_WIDTH - 2 * CARD_PAD_X   # DPI stage rows
-RING_SIZE = 96
-SECTION_GAP = 12
-HEADER_IMAGE_HEIGHT = 52   # product picture next to the title
-ACTIONS_LIVE_WIDTH = 200   # "Apply live" button; "Save to mouse" takes the rest of the column
+# Window layout (96-DPI pixels; scaled with the display): sidebar | page + status line
+SIDEBAR_WIDTH = 200
+PAGE_WIDTH = 700
+PAGE_HEIGHT = 400
+MAIN_PAD_X = 20
+MAIN_PAD_TOP = 16
+MAIN_PAD_BOTTOM = 12
+FOOTER_HEIGHT = 28           # status line under the page
+SIDEBAR_IMAGE_HEIGHT = 52    # product picture at the top of the sidebar
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))     # the folder with the launcher
 ASSETS_DIR = os.path.join(ROOT_DIR, "assets")
 LAUNCHER = os.path.join(ROOT_DIR, "PulsefireSagaPro.pyw")
 APP_ICON_FILE = os.path.join(ASSETS_DIR, "app.ico")
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
-DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
-DEFAULT_COLORS = ((255, 0, 0), (0, 0, 255), (255, 255, 0), (0, 255, 0), (255, 255, 255))
+PREVIEW_HINT = "Previewing on the mouse · Apply live or Save to mouse to keep the effect."
 
 # Tooltips of Apply live / Save to mouse
 TIPS = {
@@ -255,144 +241,7 @@ def apply_dark_title_bar(root: tk.Tk) -> None:
         pass
 
 
-# --------------------------------------------------------------------------- DPI stage row
-
-class StageRow:
-    """One DPI stage: active radio, LED color, log slider, numeric field and on/off switch."""
-
-    HEIGHT = 44
-
-    def __init__(self, app: "SagaProApp", parent: tk.Widget, ui: Ui, index: int) -> None:
-        self.app = app
-        self.ui = ui
-        self.index = index
-        self.enabled_var = tk.BooleanVar(value=(index < 4))
-        self.dpi = DEFAULT_DPIS[index]
-        self.dpi_text = tk.StringVar(value=str(self.dpi))
-        self.color: Tuple[int, int, int] = DEFAULT_COLORS[index]
-        self.active = False
-
-        px = ui.px
-        self.w, self.h = px(INNER_WIDTH), px(self.HEIGHT)
-        cv = self.canvas = tk.Canvas(parent, width=self.w, height=self.h, bg=theme.SURFACE,
-                                     highlightthickness=0, bd=0)
-        cv.pack(fill="x", pady=px(2))
-        self._bg = cv.create_image(0, 0, anchor="nw")
-        cy = self.h / 2
-
-        # Left to right: radio · label · color · slider · field · switch
-        x = 12
-        self.radio = RadioDot(cv, ui, self._pick_active)
-        cv.create_window(px(x), cy, window=self.radio, anchor="w")
-        x += 16 + 12
-        self.label = cv.create_text(px(x), cy, anchor="w", text=f"Stage {index + 1}",
-                                    font=ui.font("body_bold"), fill=theme.TEXT_2)
-        cv.tag_bind(self.label, "<Button-1>", lambda e: self._pick_active())
-        x += 56 + 12
-        self.dot = ColorDot(cv, ui, self.hex_color, self._pick_color)
-        cv.create_window(px(x), cy, window=self.dot, anchor="w")
-        x += 18 + 12
-        switch_x = INNER_WIDTH - 12 - 36
-        field_x = switch_x - 12 - 64
-        self.slider = LogSlider(cv, ui, DPI_MIN, DPI_MAX, DPI_STEP, self.dpi, self._on_slider,
-                                width=field_x - 12 - x, color=self.hex_color)
-        cv.create_window(px(x), cy, window=self.slider, anchor="w")
-        self.field = NumberField(cv, ui, self.dpi_text, self._on_field_commit, self._on_field_step)
-        cv.create_window(px(field_x), cy, window=self.field, anchor="w")
-        self.switch = Toggle(cv, ui, self.enabled_var, self._on_enable_toggle)
-        cv.create_window(px(switch_x), cy, window=self.switch, anchor="w")
-        self._refresh_visuals()
-
-    @property
-    def hex_color(self) -> str:
-        return rgb_to_hex(self.color)
-
-    # ---- interactions -----------------------------------------------------------
-
-    def _pick_active(self) -> None:
-        self.app.set_active_stage(self.index)
-
-    def _pick_color(self) -> None:
-        d = self.dot
-        rx, ry = d.winfo_rootx(), d.winfo_rooty()
-
-        def on_change(color: str, _final: bool) -> None:
-            self.color = hex_to_rgb(color)
-            self._refresh_visuals()
-
-        open_color_popover(self.canvas, self.ui, self.hex_color, on_change,
-                           (rx, ry, rx + d.winfo_width(), ry + d.winfo_height()),
-                           title=f"STAGE {self.index + 1} COLOR", recents=self.app.light_cfg.recent_colors,
-                           on_close=lambda _c, _keep: self.app.on_recent_colors_changed())
-
-    def _on_slider(self, value: int, _final: bool) -> None:
-        self.dpi = value
-        self.dpi_text.set(str(value))
-        self.app.dpi_ui_changed()
-
-    def _on_field_commit(self) -> None:
-        try:
-            value = clamp_dpi(int(self.dpi_text.get()))
-        except ValueError:
-            value = self.dpi
-        self.set_dpi(value)
-
-    def _on_field_step(self, steps: int) -> None:
-        self._on_field_commit()
-        self.set_dpi(clamp_dpi(self.dpi + steps * DPI_STEP))
-
-    def _on_enable_toggle(self) -> None:
-        self.app.on_stage_enable_changed(self)
-
-    # ---- state ------------------------------------------------------------------
-
-    def set_dpi(self, value: int) -> None:
-        self.dpi = clamp_dpi(value)
-        self.dpi_text.set(str(self.dpi))
-        self.slider.set_value(self.dpi)
-        self.app.dpi_ui_changed()
-
-    def set_active(self, active: bool) -> None:
-        if active != self.active:
-            self.active = active
-            self._refresh_visuals()
-
-    def _refresh_visuals(self) -> None:
-        ui = self.ui
-        enabled = bool(self.enabled_var.get())
-        bg = theme.SURFACE_2 if self.active else theme.SURFACE
-        if self.active:
-            img = ui.rrect(self.w, self.h, ui.px(10), theme.SURFACE_2, theme.SURFACE, theme.ACCENT,
-                           max(1, ui.px(1)))
-            self.canvas.itemconfigure(self._bg, image=img)
-        else:
-            self.canvas.itemconfigure(self._bg, image="")
-        label_fg = theme.TEXT if self.active else (theme.TEXT_2 if enabled else theme.MUTED)
-        self.canvas.itemconfigure(self.label, fill=label_fg)
-        self.radio.set_bg(bg)
-        self.radio.set_selected(self.active)
-        self.dot.set_bg(bg)
-        self.dot.set_color(self.hex_color, dim=not enabled)
-        self.slider.set_bg(bg, theme.TRACK_ON_RAISED if self.active else theme.TRACK)
-        self.slider.set_color(self.hex_color)
-        self.slider.set_enabled(enabled)
-        self.field.set_style(bg, theme.BORDER_STRONG if self.active else theme.BORDER,
-                             theme.TEXT if enabled else theme.MUTED)
-        self.switch.set_bg(bg)
-        self.app.dpi_ui_changed()
-
-    def refresh(self) -> None:
-        self._refresh_visuals()
-
-    def load_stage(self, stage: DpiStage) -> None:
-        self.enabled_var.set(stage.enabled)
-        self.color = stage.color
-        self.set_dpi(stage.dpi)
-        self._refresh_visuals()
-
-    def to_stage(self) -> DpiStage:
-        self._on_field_commit()
-        return DpiStage(dpi=clamp_dpi(self.dpi), color=self.color, enabled=bool(self.enabled_var.get()))
+StageRow = StageChip      # one DPI stage in the window (performance_page.py)
 
 
 # --------------------------------------------------------------------------- application
@@ -442,7 +291,6 @@ class SagaProApp:
         # Low-battery / fully-charged notifications (battery_alerts.py), chosen in settings.json
         self.settings = Settings()
         self.battery_alerts = BatteryAlerts()
-        self._alert_menu: Optional[PopupMenu] = None
         # Double-click filter: a small process of its own with a mouse hook (click_filter.py)
         self.click_filter = ClickFilterProcess(
             on_ready=lambda: self._call_soon(self._click_filter_ready),
@@ -498,7 +346,7 @@ class SagaProApp:
         self.click_filter_var = tk.BooleanVar(value=self.settings.get("click_filter"))
         self.dpi_overlay = DpiOverlay(self.root, self.ui)
         self.page_var = tk.IntVar(value=PAGE_DASHBOARD)
-        self.stage_rows: List[StageRow] = []
+        self.stage_rows: List[StageChip] = []
 
         self._build_ui()
         self._actions_ready = True
@@ -510,7 +358,8 @@ class SagaProApp:
             self.show_window(refresh=False)
 
         self.tray = WindowsTrayIcon(
-            on_open=lambda: self._call_soon(self.show_window),
+            on_open=lambda: self._call_soon(self._open_from_tray),
+            on_click=lambda: self._call_soon(self.tray_panel.toggle),
             on_refresh=lambda: self._call_soon(self.refresh_async),
             on_select_dpi=lambda idx: self._call_soon(lambda: self.quick_set_dpi_stage(idx)),
             on_select_polling=lambda rate: self._call_soon(lambda: self.quick_set_polling(rate)),
@@ -559,86 +408,55 @@ class SagaProApp:
         self.root.geometry(f"+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2)}")
 
     def _build_ui(self) -> None:
+        """Sidebar on the left; on the right the selected page and the status line under it."""
         ui, px = self.ui, self.ui.px
-        outer = tk.Frame(self.root, bg=theme.BG, padx=px(20))
-        outer.pack(fill="both", expand=True, pady=(px(14), px(14)))
+        shell = tk.Frame(self.root, bg=theme.BG)
+        shell.pack(fill="both", expand=True)
+        height = MAIN_PAD_TOP + PAGE_HEIGHT + FOOTER_HEIGHT + MAIN_PAD_BOTTOM
+        self.sidebar = Sidebar(shell, ui, SIDEBAR_WIDTH, height, self._load_mouse_photo(SIDEBAR_IMAGE_HEIGHT),
+                               self.select_page, self.refresh_async)
+        self.sidebar.frame.pack(side="left", fill="y")
+        tk.Frame(shell, bg=theme.HAIRLINE, width=max(1, px(1))).pack(side="left", fill="y")
+        main = tk.Frame(shell, bg=theme.BG)
+        main.pack(side="left", fill="both", expand=True, padx=px(MAIN_PAD_X),
+                  pady=(px(MAIN_PAD_TOP), px(MAIN_PAD_BOTTOM)))
 
-        self._build_header(outer)
-
-        # Both pages share one grid cell; the header switch raises one over the other,
-        # so the window keeps its size.
-        pages = tk.Frame(outer, bg=theme.BG)
-        pages.pack(fill="x")
+        # All pages share one grid cell; the sidebar raises one over the others.
+        pages = tk.Frame(main, bg=theme.BG, width=px(PAGE_WIDTH), height=px(PAGE_HEIGHT))
+        pages.pack(anchor="nw")
+        pages.grid_propagate(False)
         pages.grid_rowconfigure(0, weight=1)
         pages.grid_columnconfigure(0, weight=1)
-
-        # Two columns. Row 0 holds the main cards, row 1 the bottom bars, so both
-        # columns always end on the same line whatever the cards' exact heights.
-        cols = self.dashboard = tk.Frame(pages, bg=theme.BG)
-        cols.grid(row=0, column=0, sticky="nsew")
-        cols.grid_rowconfigure(0, weight=1)
-
-        left = tk.Frame(cols, bg=theme.BG)
-        left.grid(row=0, column=0, sticky="ns")
-        self._build_battery_card(left).pack(side="top")
-        # Packed from the bottom: any height difference with the DPI card becomes
-        # space between the two left cards instead of a gap under the column.
-        self._build_polling_card(left).pack(side="bottom")
-
-        right = tk.Frame(cols, bg=theme.BG)
-        right.grid(row=0, column=1, sticky="n", padx=(px(COLUMN_GAP), 0))
-        self._dpi_card = self._build_dpi_card(right)
-        self._dpi_card.pack()
-
-        self._build_startup_bar(cols).grid(row=1, column=0, sticky="s", pady=(px(SECTION_GAP), 0))
-        self._build_actions(cols).grid(row=1, column=1, sticky="s", padx=(px(COLUMN_GAP), 0),
-                                       pady=(px(SECTION_GAP), 0))
-
+        perf = self.performance_page = PerformancePage(pages, ui, self, PAGE_WIDTH, PAGE_HEIGHT)
+        self.stage_rows = perf.chips
+        self.apply_live_btn, self.save_btn = perf.apply_btn, perf.save_btn
+        self.polling_seg = perf.polling_seg
+        self.dashboard = perf.frame
         self.lighting_page = LightingPage(pages, ui, self, self.light_cfg,
-                                          self._load_mouse_photo(PREVIEW_IMAGE_HEIGHT),
-                                          LEFT_WIDTH, RIGHT_WIDTH, COLUMN_GAP, CARD_PAD_X, ACTIONS_LIVE_WIDTH,
-                                          SECTION_GAP)
-        self.lighting_page.frame.grid(row=0, column=0, sticky="nsew")
-        cols.tkraise()
-        # Lighting cards exactly as tall as the dashboard's card row (the DPI card)
-        self.root.update_idletasks()
-        self.lighting_page.fit_height(self._dpi_card.body.winfo_reqheight() + 2 * px(16))
+                                          self._load_mouse_photo(PREVIEW_IMAGE_HEIGHT), PAGE_WIDTH, PAGE_HEIGHT)
+        self.battery_page = BatteryPage(pages, ui, self, PAGE_WIDTH, PAGE_HEIGHT)
+        self.settings_page = SettingsPage(pages, ui, self, PAGE_WIDTH, PAGE_HEIGHT)
+        self.page_frames = [perf.frame, self.lighting_page.frame, self.battery_page.frame, self.settings_page.frame]
+        for frame in self.page_frames:
+            frame.grid(row=0, column=0, sticky="nsew")
+        perf.frame.tkraise()
+        self.set_active_stage(0, enable=False)
+        self.sidebar.set_page(PAGE_DASHBOARD)
+        self.refresh_btn = self.sidebar.refresh_btn
+        for i in range(len(self.page_frames)):          # Ctrl+1..4: the pages
+            self.root.bind(f"<Control-Key-{i + 1}>", lambda e, i=i: self.select_page(i))
 
-        # Footer: status line across the whole window
-        footer = tk.Frame(outer, bg=theme.BG)
-        footer.pack(fill="x", pady=(px(10), 0))
+        # Status line under the page
+        footer = tk.Frame(main, bg=theme.BG, height=px(FOOTER_HEIGHT))
+        footer.pack(fill="x")
+        footer.pack_propagate(False)
         self.status_icon = make_label(footer, ui, "", "icon_small", theme.MUTED, theme.BG)
-        self.status_icon.pack(side="left", padx=(0, px(6)))
-        make_label(footer, ui, f"v{__version__}", "tiny", theme.DISABLED, theme.BG).pack(side="right")
+        self.status_icon.pack(side="left", padx=(0, px(6)), pady=(px(10), 0))
         self.status_text = make_label(footer, ui, "", "tiny", theme.MUTED, theme.BG, justify="left", anchor="w",
-                                      wraplength=px(CONTENT_WIDTH - 80))
-        self.status_text.pack(side="left", fill="x")
+                                      wraplength=px(PAGE_WIDTH - 40))
+        self.status_text.pack(side="left", fill="x", pady=(px(10), 0))
         self._set_status("Closing this window keeps the tray icon running.")
-
-    def _build_header(self, parent: tk.Widget) -> None:
-        """Logo and product name on the left; refresh button and connection chip on the right."""
-        ui, px = self.ui, self.ui.px
-        hdr = tk.Frame(parent, bg=theme.BG)
-        hdr.pack(fill="x", pady=(0, px(SECTION_GAP)))
-        self._logo = self._header_image()
-        tk.Label(hdr, image=self._logo, bg=theme.BG, bd=0).pack(side="left")
-        make_label(hdr, ui, "PULSEFIRE SAGA PRO", "title", theme.TEXT, theme.BG).pack(side="left", padx=(px(14), 0))
-        self.page_seg = Segmented(hdr, ui, [(PAGE_DASHBOARD, "Performance"), (PAGE_LIGHTING, "Lighting")],
-                                  self.page_var, self._on_page_change, width=232, height=34, bg=theme.BG)
-        self.page_seg.pack(side="left", padx=(px(28), 0))
-        self.refresh_btn = Button(hdr, ui, ui.icon("refresh"), self.refresh_async, variant="icon",
-                                  width=32, height=32, radius=8, bg=theme.BG)
-        self.refresh_btn.pack(side="right")
-        self.conn_chip = StatusChip(hdr, ui, "Connecting...", theme.MUTED)
-        self.conn_chip.pack(side="right", padx=(0, px(8)))
-
-    def _header_image(self) -> tk.PhotoImage:
-        """Product picture for the header, pre-scaled per display scale (assets/header_mouse_<h>.png)."""
-        photo = self._load_mouse_photo(HEADER_IMAGE_HEIGHT)
-        if photo is not None:
-            return photo
-        logo_px = self.ui.px(36)   # assets missing: fall back to the app icon
-        return self.ui.gfx_image(("appicon", logo_px), lambda: icons.app_icon(logo_px))
+        self.tray_panel = TrayPanel(self, ui)
 
     def _load_mouse_photo(self, height: int) -> Optional[tk.PhotoImage]:
         """The assets/header_mouse_<h>.png closest to `height` (96-DPI px) at this display scale."""
@@ -660,120 +478,6 @@ class SagaProApp:
             except tk.TclError:
                 pass
         return None
-
-    def _build_battery_card(self, parent: tk.Widget) -> Card:
-        """Battery ring with charge state, plus active DPI and polling rate tiles."""
-        ui, px = self.ui, self.ui.px
-        card = Card(parent, ui, LEFT_WIDTH, padx=CARD_PAD_X, pady=18)
-        top = tk.Frame(card.body, bg=theme.SURFACE)
-        top.pack(fill="x")
-        self.ring = BatteryRing(top, ui, RING_SIZE)
-        self.ring.pack(side="left")
-        text_gap = 16
-        holder = tk.Frame(top, bg=theme.SURFACE)
-        holder.pack(side="left", fill="both", expand=True, padx=(px(text_gap), 0))
-        mid = tk.Frame(holder, bg=theme.SURFACE)
-        mid.pack(expand=True, anchor="w")  # centered on the ring, left aligned
-        self.state_label = make_label(mid, ui, "Searching...", "state", theme.TEXT, theme.SURFACE, anchor="w")
-        self.state_label.pack(anchor="w")
-        # "~3 days left" / "Full in ~25 min": shown only while there is an estimate
-        self.estimate_label = make_label(mid, ui, "", "small", theme.TEXT, theme.SURFACE, anchor="w")
-        self.detail_label = make_label(mid, ui, "Waiting for mouse...", "small", theme.MUTED, theme.SURFACE,
-                                       anchor="w", justify="left",
-                                       wraplength=px(LEFT_INNER_WIDTH - RING_SIZE - text_gap))
-        self.detail_label.pack(anchor="w", pady=(px(4), 0))
-        # Battery notifications: "Alert at 10%" / "Alerts off", a click opens the choices
-        self.alert_btn = Button(mid, ui, "", self.open_alert_menu, variant="chip", width=112, height=24,
-                                radius=6, bg=theme.SURFACE, icon=icons.bell_glyph)
-        self.alert_btn.pack(anchor="w", pady=(px(8), 0))
-        Tooltip(self.alert_btn, ui, self._alert_tip)
-        self._update_alert_button()
-
-        tile_gap = 8
-        tile_w = (LEFT_INNER_WIDTH - tile_gap) // 2
-        tiles = tk.Frame(card.body, bg=theme.SURFACE)
-        tiles.pack(fill="x", pady=(px(14), 0))
-        self.dpi_tile = StatTile(tiles, ui, "--", "DPI", width=tile_w)
-        self.dpi_tile.pack(side="left")
-        self.hz_tile = StatTile(tiles, ui, "--", "Hz polling", width=tile_w)
-        self.hz_tile.pack(side="right")
-        return card
-
-    def _build_polling_card(self, parent: tk.Widget) -> Card:
-        ui, px = self.ui, self.ui.px
-        card = Card(parent, ui, LEFT_WIDTH, padx=CARD_PAD_X, pady=16)
-        hdr = tk.Frame(card.body, bg=theme.SURFACE)
-        hdr.pack(fill="x", pady=(0, px(10)))
-        make_label(hdr, ui, "POLLING RATE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        # Double-click filter for a worn switch (off unless switched on); the count in its tooltip
-        lbl = make_label(hdr, ui, "Double-click filter", "tiny", theme.TEXT_2, theme.SURFACE, cursor="hand2")
-        lbl.pack(side="right")
-        lbl.bind("<Button-1>", lambda e: self.toggle_click_filter())
-        sw = Toggle(hdr, ui, self.click_filter_var, self._on_click_filter_switch, width=26, height=14,
-                    bg=theme.SURFACE)
-        sw.pack(side="right", padx=(0, px(6)))
-        for w in (sw, lbl):
-            Tooltip(w, ui, self._click_filter_tip)
-        self.polling_seg = Segmented(card.body, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES],
-                                     self.polling_var, lambda _v: self.dpi_ui_changed(), width=LEFT_INNER_WIDTH)
-        self.polling_seg.pack(anchor="w")
-        return card
-
-    def _build_dpi_card(self, parent: tk.Widget) -> Card:
-        ui, px = self.ui, self.ui.px
-        card = Card(parent, ui, RIGHT_WIDTH, padx=CARD_PAD_X, pady=16)
-        hdr = tk.Frame(card.body, bg=theme.SURFACE)
-        hdr.pack(fill="x", pady=(0, px(6)))
-        make_label(hdr, ui, "DPI STAGES", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        make_label(hdr, ui, f"{DPI_MIN} – {DPI_MAX:,}", "tiny", theme.MUTED, theme.SURFACE).pack(
-            side="left", padx=(px(8), 0))
-        # On-screen indicator when the stage changes (DPI button on the mouse, tray menu)
-        osd = Toggle(hdr, ui, self.dpi_overlay_var, self._on_dpi_overlay_switch, width=26, height=14,
-                     bg=theme.SURFACE)
-        osd.pack(side="left", padx=(px(18), 0))
-        osd_lbl = make_label(hdr, ui, "Show on screen", "tiny", theme.TEXT_2, theme.SURFACE, cursor="hand2")
-        osd_lbl.pack(side="left", padx=(px(6), 0))
-        osd_lbl.bind("<Button-1>", lambda e: self.toggle_dpi_overlay())
-        tip = ("When the DPI stage changes (DPI button on the mouse, tray menu), show the new DPI "
-               "for a moment at the bottom of the screen.")
-        Tooltip(osd, ui, lambda: tip)
-        Tooltip(osd_lbl, ui, lambda: tip)
-        for val in (3200, 1600, 800, 400):
-            Button(hdr, ui, str(val), lambda v=val: self._apply_preset_to_active(v), variant="chip",
-                   width=44, height=24, radius=6, bg=theme.SURFACE).pack(side="right", padx=(px(4), 0))
-        make_label(hdr, ui, "Quick set", "tiny", theme.MUTED, theme.SURFACE).pack(side="right", padx=(0, px(4)))
-        for i in range(MAX_STAGES):
-            self.stage_rows.append(StageRow(self, card.body, ui, i))
-        self.set_active_stage(0, enable=False)
-        return card
-
-    def _build_startup_bar(self, parent: tk.Widget) -> Card:
-        """'Start minimized with Windows' switch, sized to line up with the action buttons."""
-        ui, px = self.ui, self.ui.px
-        card = Card(parent, ui, LEFT_WIDTH, padx=16, pady=11, radius=10)
-        Toggle(card.body, ui, self.startup_var, self._on_startup_checkbox, width=30, height=16,
-               bg=theme.SURFACE).pack(side="left")
-        lbl = make_label(card.body, ui, "Start minimized with Windows", "small", theme.TEXT_2, theme.SURFACE,
-                         cursor="hand2")
-        lbl.pack(side="left", padx=(px(10), 0))
-        lbl.bind("<Button-1>", lambda e: (self.startup_var.set(not self.startup_var.get()),
-                                          self._on_startup_checkbox()))
-        return card
-
-    def _build_actions(self, parent: tk.Widget) -> tk.Frame:
-        ui, px = self.ui, self.ui.px
-        actions = tk.Frame(parent, bg=theme.BG)
-        live_w, gap = ACTIONS_LIVE_WIDTH, 10
-        self.apply_live_btn = Button(actions, ui, "Apply live", lambda: self.apply_settings_async(save_onboard=False),
-                                     variant="secondary", width=live_w, height=40)
-        self.apply_live_btn.pack(side="left")
-        self.save_btn = Button(actions, ui, "Save to mouse", lambda: self.apply_settings_async(save_onboard=True),
-                               variant="primary", width=RIGHT_WIDTH - live_w - gap, height=40,
-                               icon=icons.chip_glyph)
-        self.save_btn.pack(side="left", padx=(px(gap), 0))
-        Tooltip(self.apply_live_btn, ui, lambda: self._tips["dpi_apply"])
-        Tooltip(self.save_btn, ui, lambda: self._tips["dpi_save"])
-        return actions
 
     # ---- UI events ----------------------------------------------------------------
 
@@ -824,38 +528,16 @@ class SagaProApp:
         if pct not in LOW_ALERT_CHOICES:
             return
         self.settings.set("low_battery_alert", pct)
-        self._update_alert_button()
+        self.battery_page.sync_alerts()
         self._set_status(f"Notification when the battery is at {pct}%." if pct
                          else "No low-battery notification.", kind="ok")
 
     def toggle_full_alert(self) -> None:
         on = not self.settings.get("full_charge_alert")
         self.settings.set("full_charge_alert", on)
+        self.battery_page.sync_alerts()
         self._set_status("Notification when fully charged." if on
                          else "No notification when fully charged.", kind="ok")
-
-    def _update_alert_button(self) -> None:
-        pct = self.settings.get("low_battery_alert")
-        self.alert_btn.set_text(f"Alert at {pct}%" if pct else "Alerts off",
-                                icon=icons.bell_glyph if pct else icons.bell_off_glyph)
-
-    def _alert_tip(self) -> str:
-        pct = self.settings.get("low_battery_alert")
-        low = (f"A Windows notification when the battery drops to {pct}%" if pct
-               else "No notification when the battery is low")
-        full = " and when it is fully charged." if self.settings.get("full_charge_alert") else "."
-        return f"{low}{full} Click to change."
-
-    def open_alert_menu(self) -> None:
-        menu = self._alert_menu
-        if menu is not None and (menu.alive or time.monotonic() - menu.closed_at < 0.3):
-            menu.close()          # a second click on the button closes it
-            return
-        pct = self.settings.get("low_battery_alert")
-        items = [(f"Low battery at {p}%" if p else "No low-battery alert", p == pct,
-                  lambda p=p: self.set_low_alert(p)) for p in LOW_ALERT_CHOICES]
-        items += [None, ("When fully charged", self.settings.get("full_charge_alert"), self.toggle_full_alert)]
-        self._alert_menu = PopupMenu(self.alert_btn, self.ui, items)
 
     def _check_battery_alerts(self, bat: BatteryInfo, estimate: str) -> None:
         """Windows notification when the battery reaches the chosen level, or is fully charged."""
@@ -998,15 +680,50 @@ class SagaProApp:
 
     # ---- pages ----------------------------------------------------------------------
 
+    def select_page(self, page: int) -> None:
+        """Sidebar (or Ctrl+1..4): show another page."""
+        if 0 <= page < len(self.page_frames) and page != self.page_var.get():
+            self.page_var.set(page)
+            self._on_page_change(page)
+
     def _on_page_change(self, page: int) -> None:
+        self.sidebar.set_page(page)
         if page == PAGE_LIGHTING:
             self.lighting_page.show()
             if self.light_cfg.enabled and self.light_cfg.preview_on_mouse:
-                self._set_status("Previewing on the mouse · Apply live or Save to mouse to keep the effect.")
+                self._set_status(PREVIEW_HINT)
         else:
             self.lighting_page.hide()
-            self.dashboard.tkraise()
+            self.page_frames[page].tkraise()
+            if self.status_text.cget("text") == PREVIEW_HINT:      # only true on the Lighting page
+                self._set_status("")
+        if page == PAGE_BATTERY:
+            self.battery_page.refresh()
+        elif page == PAGE_SETTINGS:
+            self.settings_page.refresh()
         self._update_stream()
+
+    def _refresh_extras(self) -> None:
+        """The Battery / Settings page and the tray panel, when they can be seen."""
+        page = self.page_var.get()
+        if self._window_visible():
+            if page == PAGE_BATTERY:
+                self.battery_page.refresh()
+            elif page == PAGE_SETTINGS:
+                self.settings_page.refresh()
+        if self.tray_panel.visible:
+            self.tray_panel.refresh()
+
+    def set_lights(self, on: bool) -> None:
+        """Tray panel: lights on or off, saved to the mouse's memory."""
+        if self.light_cfg.enabled != on:
+            self.light_cfg.enabled = on
+            self.lighting_page.enabled_var.set(on)
+            self.lighting_page._update_caption()
+            self._schedule_light_save()
+        self.lighting_apply(save=True)
+        self._update_stream()
+        self._refresh_extras()
 
     # ---- lighting ---------------------------------------------------------------------
 
@@ -1461,6 +1178,7 @@ class SagaProApp:
             self.click_filter.stop()
             diagnostics.log(f"Double-click filter off ({self._clicks_blocked} blocked since the start)")
             self._set_status("Double-click filter off.", kind="ok")
+        self._refresh_extras()
 
     def _start_click_filter(self) -> None:
         self._filter_proc_blocked = 0
@@ -1476,6 +1194,7 @@ class SagaProApp:
     def _click_filter_blocked(self, total: int) -> None:
         self._clicks_blocked += max(0, total - self._filter_proc_blocked)
         self._filter_proc_blocked = total
+        self._refresh_extras()
 
     def _click_filter_exited(self, code: Optional[int], err: str) -> None:
         """The filter process ended by itself: started again, three times at most."""
@@ -1590,16 +1309,13 @@ class SagaProApp:
             table = self.dpi_table
 
         dot = theme.SUCCESS if (connected and not asleep) else (theme.WARNING if asleep else theme.MUTED)
-        self.conn_chip.set(conn_label, dot)
+        self.sidebar.set_connection(conn_label, dot)
 
         if bat is not None and not asleep:
             charging = bat.charge == ChargeStatus.CHARGING
             color = theme.battery_color(bat.level, charging)
-            self.ring.set_state(bat.level, color, f"{bat.level}%", "BATTERY", theme.TEXT)
-            self.state_label.configure(text=bat.charge.label)
+            self.sidebar.set_battery(f"{bat.level}%", color)
             estimate = self._battery_estimate_text(bat, table)
-            self._show_estimate(estimate)
-            self.detail_label.configure(text=f"{bat.voltage_mv / 1000:.2f} V  ·  {bat.temperature_c} °C")
             tip = f"Pulsefire Saga Pro · {bat.level}% ({bat.charge.label})"
             if estimate:
                 tip += f"\n{estimate}"
@@ -1609,26 +1325,18 @@ class SagaProApp:
             self.tray.update(bat.level, charging, False, tip)
             self._check_battery_alerts(bat, estimate)
         elif asleep:
-            self.ring.set_state(None, theme.WARNING, "zZ", "ASLEEP", theme.WARNING)
-            self.state_label.configure(text="Mouse asleep")
-            self._show_estimate("")
-            self.detail_label.configure(text="Move or click the mouse to wake it.")
+            self.sidebar.set_battery("zZ", theme.WARNING)
             self.tray.update(None, False, True, f"Pulsefire Saga Pro · Asleep\n{conn_label}")
         else:
-            self.ring.set_state(None, theme.MUTED, "--", "BATTERY", theme.MUTED)
-            self.state_label.configure(text="Disconnected")
-            self._show_estimate("")
-            self.detail_label.configure(text="Plug in the mouse or the 2.4 GHz dongle.")
+            self.sidebar.set_battery("--", theme.MUTED)
             self.tray.update(None, False, False, "Pulsefire Saga Pro · Disconnected")
 
         if table is not None and connected:
             color, stages = self._overlay_stages(table.active_stage)
             self.dpi_overlay.update_if_shown(table.active_stage, table.active_dpi, color, stages)
-            self.dpi_tile.set(f"{table.active_dpi}", f"DPI · Stage {table.active_stage + 1}")
-            self.hz_tile.set(f"{table.polling_rate}", "Hz polling")
+            self.sidebar.set_dpi(f"{table.active_dpi}", color if isinstance(color, str) else rgb_to_hex(color))
         else:
-            self.dpi_tile.set("--", "DPI", theme.MUTED)
-            self.hz_tile.set("--", "Hz polling", theme.MUTED)
+            self.sidebar.set_dpi("--", None)
 
         if table is not None:
             # A visible refresh shows what the mouse uses. A silent one does too when it changed
@@ -1637,7 +1345,7 @@ class SagaProApp:
             unedited = self._ui_loaded_fp is not None and self._ui_fp() == self._ui_loaded_fp
             if not silent or (unedited and src != self._ui_loaded_src):
                 self.polling_var.set(table.polling_rate)
-                self.polling_seg.refresh()
+                self.performance_page.refresh_polling()
                 for i, stage in enumerate(table.stages):
                     self.stage_rows[i].load_stage(stage)
                 self.set_active_stage(table.active_stage, enable=False)
@@ -1653,6 +1361,7 @@ class SagaProApp:
             self._reconcile_light_live(light)
         self._update_stream()
         self._update_actions()
+        self._refresh_extras()
 
         if err:
             if self._link_retry_pending():
@@ -1668,14 +1377,6 @@ class SagaProApp:
         """'~3 days left', 'Full in ~25 min'... or '' when there is nothing to estimate."""
         est = self.battery_history.estimate(bat.level, bat.charge, table.polling_rate if table else None)
         return est.text() if est else ""
-
-    def _show_estimate(self, text: str) -> None:
-        """The estimate line under the charge state, hidden when there is none."""
-        self.estimate_label.configure(text=text)
-        if text and not self.estimate_label.winfo_manager():
-            self.estimate_label.pack(anchor="w", after=self.state_label, pady=(self.ui.px(4), 0))
-        elif not text and self.estimate_label.winfo_manager():
-            self.estimate_label.pack_forget()
 
     # ---- writing ----------------------------------------------------------------------
 
@@ -1819,8 +1520,11 @@ class SagaProApp:
                 pass
         self.root.lift()
         self.root.focus_force()
-        if self.page_var.get() == PAGE_LIGHTING:
+        page = self.page_var.get()
+        if page == PAGE_LIGHTING:
             self.lighting_page.show()
+        elif page in (PAGE_BATTERY, PAGE_SETTINGS):
+            self._refresh_extras()
         self._update_stream()
         if refresh:
             self.refresh_async()
@@ -1832,6 +1536,11 @@ class SagaProApp:
         diagnostics.log(f"Window opened: {self.root.winfo_width()}x{self.root.winfo_height()} at "
                         f"{self.root.winfo_x()},{self.root.winfo_y()}, content "
                         f"{self.root.winfo_reqwidth()}x{self.root.winfo_reqheight()}")
+
+    def _open_from_tray(self) -> None:
+        """Double click on the tray icon, or Open in its menu."""
+        self.tray_panel.hide()
+        self.show_window()
 
     def hide_window(self) -> None:
         self.root.withdraw()
@@ -1891,6 +1600,7 @@ class SagaProApp:
             diagnostics.log(f"Double-click filter: {self._clicks_blocked} blocked since the start")
         self.click_filter.stop()
         self.dpi_overlay.destroy()
+        self.tray_panel.destroy()
         self.tray.stop()
         self.device.close()
         self.root.destroy()

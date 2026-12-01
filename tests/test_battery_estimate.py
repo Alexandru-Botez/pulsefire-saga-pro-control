@@ -120,6 +120,61 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual(text.count("Could not save the battery history"), 1)      # logged once
         self.assertIn("Battery history saved again", text)
 
+    def test_short_values_for_the_tiles(self):
+        cases = [(B.Estimate("full", None), "Full"), (B.Estimate("left", None), "--"),
+                 (B.Estimate("to_full", 25 * 60, "use"), "~25 min"),
+                 (B.Estimate("left", 30 * H, "use"), "~30 h"),
+                 (B.Estimate("left", 85 * H, "use"), "~3.5 d"),
+                 (B.Estimate("left", 68 * H, "rated"), "~68 h")]          # hours of use, not days
+        for est, text in cases:
+            self.assertEqual(est.short(), text, est)
+
+    def test_level_series_keeps_the_level_between_readings(self):
+        self.feed.run(90, 80, 1 * H, D)                 # 10 h, from T0
+        self.hist.record(80, C, self.feed.t)
+        self.feed.run(80, 100, 60, C)
+        self.hist.record(100, F, self.feed.t)
+        now = T0 + 2 * 86400
+        series = self.hist.level_series(now, days=3, per_day=4)
+        self.assertEqual(len(series), 12)
+        self.assertEqual([lvl for _, lvl, _ in series[:4]], [None] * 4)         # before the history
+        day = [(lvl, chg) for _, lvl, chg in series[4:8]]                       # T0 .. T0 + 24 h
+        self.assertEqual(day[0], (85, False))                                    # 6 h in: 84-85 %
+        self.assertEqual(day[1][0], 100)
+        self.assertTrue(day[1][1])                                               # charged in that slot
+        self.assertEqual(series[-1][1:], (100, False))                          # no change since
+
+    def test_drain_per_day_and_last_full(self):
+        self.assertIsNone(self.hist.drain_per_day(T0))
+        self.assertIsNone(self.hist.last_full())
+        self.feed.run(90, 80, 1 * H, D)
+        self.assertAlmostEqual(self.hist.drain_per_day(self.feed.t), 24.0, delta=0.5)
+        self.hist.record(80, C, self.feed.t)
+        self.feed.run(80, 100, 60, C)
+        self.assertEqual(self.hist.last_full(), self.feed.t)
+
+    def test_charges_newest_first(self):
+        self.feed.run(30, 32, 1 * H, D)
+        start1 = self.feed.t
+        self.feed.run(32, 100, 60, C)                    # plugged in at 32 %: 68 min
+        self.feed.t += 30
+        self.hist.record(100, F, self.feed.t)
+        self.feed.t += 30
+        unplugged = self.feed.t
+        self.feed.run(100, 95, 1 * H, D)                # 5 h on battery
+        start2 = self.feed.t + 30
+        self.feed.t = start2
+        self.feed.run(95, 97, 60, C)                    # still charging
+        first, second = self.hist.charges()[1], self.hist.charges()[0]
+        self.assertEqual((first.start, first.from_level, first.to_level), (start1, 32, 100))
+        self.assertAlmostEqual(first.took, 68 * 60, delta=60)
+        self.assertEqual(first.unplugged, unplugged)
+        self.assertAlmostEqual(first.lasted, start2 - unplugged)
+        self.assertEqual((second.from_level, second.to_level), (95, 97))
+        self.assertIsNone(second.took)                   # not done yet
+        self.assertIsNone(second.lasted)
+        self.assertEqual(len(self.hist.charges(limit=1)), 1)
+
     def test_bad_file_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write("{not json")

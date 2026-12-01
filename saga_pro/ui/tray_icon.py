@@ -428,6 +428,7 @@ class WindowsTrayIcon:
         on_toggle_full_alert: Optional[Callable[[], None]] = None,
         on_toggle_dpi_overlay: Optional[Callable[[], None]] = None,
         on_toggle_click_filter: Optional[Callable[[], None]] = None,
+        on_click: Optional[Callable[[], None]] = None,
     ) -> None:
         """
         `on_hid_change(device_path, arrived)` is called on the tray thread whenever a HID
@@ -435,7 +436,11 @@ class WindowsTrayIcon:
         `on_open_log` adds "Open log" to the menu; `on_set_low_alert(pct)` (0 = off) and
         `on_toggle_full_alert` add the "Battery alerts" submenu; `on_toggle_dpi_overlay` adds
         "Show on screen" to the DPI stage submenu; `on_toggle_click_filter` adds "Double-click filter".
+        `on_click` is a single left click on the icon (the quick panel); a double click then calls
+        `on_open`. Without it, both open the window.
         """
+        self._on_click = on_click
+        self._skip_up = False             # the button release that ends a double click
         self._on_hid_change = on_hid_change
         self._on_open_log = on_open_log
         self._on_set_low_alert = on_set_low_alert
@@ -650,7 +655,16 @@ class WindowsTrayIcon:
     def _handle_message(self, hwnd, msg, wparam, lparam):
         if msg == WM_TRAY:
             event = lparam & 0xFFFF
-            if event in (WM_LBUTTONUP, WM_LBUTTONDBLCLK):
+            if event == WM_LBUTTONUP:
+                if self._skip_up:
+                    self._skip_up = False
+                elif self._on_click is not None:
+                    self._on_click()
+                else:
+                    self._on_open()
+            elif event == WM_LBUTTONDBLCLK:
+                # Down, up (the click: panel), double click (the window), up: that last one is skipped.
+                self._skip_up = self._on_click is not None
                 self._on_open()
             elif event == WM_RBUTTONUP:
                 self._show_context_menu()

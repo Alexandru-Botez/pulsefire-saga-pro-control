@@ -1,6 +1,7 @@
 """
-"Lighting" page of the settings window: on/off, brightness and presets on the left; the effect
-editor and an animated preview of the mouse's scroll-wheel LED on the right.
+"Lighting" page of the settings window: on/off, brightness and presets on the left; an animated
+preview of the mouse's scroll-wheel LED and the effect editor on the right; Apply live / Save to
+mouse in the page's title row.
 
 The page edits the LightingConfig in place and reports every change to its controller
 (the app), which saves the config and talks to the mouse.
@@ -31,13 +32,13 @@ from ..lighting import (
 )
 from . import icons
 from .color_picker import open_color_popover
-from .widgets import Button, Card, Slider, Toggle, Tooltip, Ui, WHITE, make_label
+from .widgets import Button, Slider, Toggle, Tooltip, Ui, WHITE, make_label, panel
 
 RGB = Tuple[int, int, int]
 
 # Scroll-wheel LED area in assets/header_mouse_<h>.png, as fractions of the picture
 WHEEL_BOX = (0.16, 0.39, 0.36, 0.66)
-PREVIEW_IMAGE_HEIGHT = 91
+PREVIEW_IMAGE_HEIGHT = 65
 FRAME_MS = 40
 
 
@@ -74,7 +75,7 @@ def swatch_image(ui: Ui, d: int, color: str, ring: Optional[str], bg_ring_gap: b
 # --------------------------------------------------------------------------- effect tiles
 
 class EffectTiles(tk.Canvas):
-    COLS, TILE_H, GAP = 4, 38, 6
+    COLS, TILE_H, GAP = 4, 34, 6
 
     def __init__(self, parent: tk.Misc, ui: Ui, width: int, on_select: Callable[[str], None]) -> None:
         self.ui = ui
@@ -93,9 +94,9 @@ class EffectTiles(tk.Canvas):
             r, c = divmod(i, self.COLS)
             x, y = px(c * (self._tw + self.GAP)), px(r * (self._th + self.GAP))
             bg = self.create_image(x, y, anchor="nw")
-            txt = self.create_text(x + px(self._tw) / 2, y + px(15), text=eff.name, font=ui.font("small"),
+            txt = self.create_text(x + px(self._tw) / 2, y + px(14), text=eff.name.upper(), font=ui.font("chip"),
                                    fill=theme.TEXT_3)
-            strip = self.create_image(x + px(12), y + px(self._th - 10), anchor="nw")
+            strip = self.create_image(x + px(12), y + px(self._th - 9), anchor="nw")
             self._tiles[eff.key] = (bg, txt, strip, x, y)
             for item in (bg, txt, strip):
                 self.tag_bind(item, "<Button-1>", lambda e, k=eff.key: self._on_select(k))
@@ -126,10 +127,10 @@ class EffectTiles(tk.Canvas):
         w, h = ui.px(self._tw), ui.px(self._th)
         for key, (bg, txt, _strip, _x, _y) in self._tiles.items():
             sel, hov = key == self._selected, key == self._hover
-            fill = theme.SURFACE_HOVER if (hov and not sel) else theme.SURFACE_2
-            border = theme.ACCENT if sel else (theme.BORDER_STRONG if hov else None)
-            bw = max(1, ui.px(1.5 if sel else 1)) if border else 0
-            self.itemconfigure(bg, image=ui.rrect(w, h, ui.px(8), fill, theme.SURFACE, border, bw))
+            fill = theme.SURFACE_2 if sel else (theme.SURFACE_HOVER if hov else theme.SURFACE)
+            border = theme.ACCENT if sel else (theme.BORDER_STRONG if hov else theme.BORDER)
+            bw = max(1, ui.px(1))
+            self.itemconfigure(bg, image=ui.rrect(w, h, ui.px(6), fill, theme.SURFACE, border, bw))
             self.itemconfigure(txt, fill=theme.TEXT if sel else (theme.TEXT_2 if hov else theme.TEXT_3))
 
 
@@ -263,7 +264,7 @@ class ColorEditor(tk.Canvas):
         h = px(self.WELL_H)
         fill = theme.SURFACE_HOVER if hover else theme.SURFACE_2
         border = theme.ACCENT if selected else (theme.TEXT_3 if hover else theme.BORDER_STRONG)
-        img = ui.rrect(w, h, px(8), fill, theme.SURFACE, border, max(1, px(1.5 if selected else 1)))
+        img = ui.rrect(w, h, px(6), fill, theme.SURFACE, border, max(1, px(1.5 if selected else 1)))
         self._imgs.append(img)
         tags = (tag, "hit")
         self.create_image(x, cy, image=img, anchor="w", tags=tags)
@@ -496,7 +497,7 @@ class PresetList(tk.Canvas):
             y = i * rh
             is_active, hov = p.id == active, i == self._hover
             if is_active or hov:
-                img = ui.rrect(self._width, rh - px(2), px(8), theme.SURFACE_2 if is_active else theme.SURFACE_HOVER,
+                img = ui.rrect(self._width, rh - px(2), px(6), theme.SURFACE_2 if is_active else theme.SURFACE_HOVER,
                                theme.SURFACE, theme.ACCENT if is_active else None,
                                max(1, px(1)) if is_active else 0)
                 self._imgs.append(img)
@@ -507,7 +508,7 @@ class PresetList(tk.Canvas):
             self.create_image(px(10), y + rh / 2, image=sw, anchor="w")
             self.create_rectangle(px(10), y + rh / 2 - px(6), px(10) + px(22) - 1, y + rh / 2 + px(6) - 1,
                                   outline=theme.BORDER_STRONG)
-            self.create_text(px(42), y + rh / 2, text=p.name, anchor="w", font=ui.font("body"),
+            self.create_text(px(42), y + rh / 2, text=p.name, anchor="w", font=ui.font("small"),
                              fill=theme.TEXT if is_active else theme.TEXT_2)
             if is_active or hov:
                 for tag, icon, dx in (("delete", "delete", 14), ("rename", "edit", 38)):
@@ -556,7 +557,8 @@ class PresetList(tk.Canvas):
 # --------------------------------------------------------------------------- LED preview
 
 class LedPreview(tk.Canvas):
-    """Mouse picture whose scroll wheel glows in the current color, plus a loop timeline."""
+    """Band with the mouse picture, whose scroll wheel glows in the current color, a caption and the
+    effect's loop as a timeline. place_extra() puts a widget at its top right (the on-mouse switch)."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, width: int, height: int, mouse_photo: Optional[tk.PhotoImage]) -> None:
         self.ui = ui
@@ -568,31 +570,34 @@ class LedPreview(tk.Canvas):
         self._photo = mouse_photo
         self._wheel = None
         self._last: Optional[RGB] = None
-        cx = self._width / 2
-        img_top = px(18)
+        pad = px(14)
         if mouse_photo is not None:
             iw, ih = mouse_photo.width(), mouse_photo.height()
-            ix = int(cx - iw / 2)
-            self.create_image(ix, img_top, image=mouse_photo, anchor="nw")
-            self._prepare_wheel(mouse_photo, ix, img_top)
-            below = img_top + ih + px(16)
+            iy = int((self._height - ih) / 2)
+            self.create_image(pad, iy, image=mouse_photo, anchor="nw")
+            self._prepare_wheel(mouse_photo, pad, iy)
+            text_x = pad + iw + px(18)
         else:
-            self._orb = self.create_oval(cx - px(22), px(30), cx + px(22), px(74), fill="#000000",
+            cy = self._height / 2
+            self._orb = self.create_oval(pad, cy - px(22), pad + px(44), cy + px(22), fill="#000000",
                                          outline=theme.BORDER_STRONG)
-            below = px(96)
-        self._strip_w = self._width - px(36)
-        self._strip_x = px(18)
-        self._strip_y = below
+            text_x = pad + px(62)
+        self._caption = self.create_text(text_x, px(20), text="LIVE PREVIEW", font=ui.font("label"),
+                                         fill=theme.TEXT_2, anchor="w")
+        self._sub = self.create_text(text_x, px(38), text="", font=ui.font("tiny"), fill=theme.MUTED,
+                                     anchor="w")
+        self._strip_x = text_x
+        self._strip_w = self._width - text_x - pad
+        self._strip_y = self._height - px(24)
         self._strip_item = self.create_image(self._strip_x, self._strip_y, anchor="nw")
         self.create_rectangle(self._strip_x, self._strip_y, self._strip_x + self._strip_w - 1,
                               self._strip_y + px(8) - 1, outline=theme.BORDER_STRONG)
         self._head = self.create_line(self._strip_x, self._strip_y - px(3), self._strip_x, self._strip_y + px(11),
                                       fill=WHITE, width=max(1, px(2)))
         self._strip_img: Optional[tk.PhotoImage] = None
-        self._caption = self.create_text(cx, self._strip_y + px(20), text="Live preview", font=ui.font("small"),
-                                         fill=theme.TEXT_2, anchor="n")
-        self._sub = self.create_text(cx, self._strip_y + px(40), text="", font=ui.font("tiny"), fill=theme.MUTED,
-                                     width=self._width - px(20), justify="center", anchor="n")
+
+    def place_extra(self, widget: tk.Widget) -> None:
+        self.create_window(self._width - self.ui.px(14), self.ui.px(20), window=widget, anchor="e")
 
     def _prepare_wheel(self, photo: tk.PhotoImage, ox: int, oy: int) -> None:
         """Split the wheel area into an unlit base color and an LED weight per pixel."""
@@ -624,7 +629,7 @@ class LedPreview(tk.Canvas):
         self._height = h
         self.configure(height=h)
         px = self.ui.px
-        self.itemconfigure(self._panel, image=self.ui.rrect(self._width, h, px(10), theme.BG, theme.SURFACE,
+        self.itemconfigure(self._panel, image=self.ui.rrect(self._width, h, px(6), theme.BG, theme.SURFACE,
                                                             theme.BORDER, max(1, px(1))))
 
     def set_caption(self, text: str, sub: str) -> None:
@@ -666,17 +671,19 @@ class LedPreview(tk.Canvas):
 # --------------------------------------------------------------------------- the page
 
 class LightingPage:
+    LEFT_W = 236
+    GAP = 12
+    PAD = 16
+    TITLE_H = 36
+
     def __init__(self, parent: tk.Misc, ui: Ui, controller, cfg: LightingConfig, mouse_photo: Optional[tk.PhotoImage],
-                 left_width: int, right_width: int, column_gap: int, card_pad_x: int, actions_live_width: int,
-                 section_gap: int) -> None:
+                 width: int, height: int) -> None:
         self.ui = ui
         self.ctl = controller
         self.cfg = cfg
         px = ui.px
-        self._left_w, self._right_w = left_width, right_width
-        self._pad_x = card_pad_x
-        self.frame = tk.Frame(parent, bg=theme.BG)
-        self.frame.grid_rowconfigure(0, weight=1)
+        self.frame = tk.Frame(parent, bg=theme.BG, width=px(width), height=px(height))
+        self.frame.pack_propagate(False)
         # Stop the animation with the window, or its next frame would run on destroyed widgets.
         self.frame.bind("<Destroy>", lambda e: self.hide() if e.widget is self.frame else None, add="+")
         self.enabled_var = tk.BooleanVar(value=cfg.enabled)
@@ -687,106 +694,95 @@ class LightingPage:
         self._brightness_dragging = False
         self._smooth_toggle: Optional[Toggle] = None
 
-        # ---- left card: lights, brightness, presets
-        self.left_card = Card(self.frame, ui, left_width, padx=card_pad_x, pady=16)
-        self.left_card.grid(row=0, column=0, sticky="n")
-        inner_l = left_width - 2 * card_pad_x
-        self.left_box = tk.Frame(self.left_card.body, bg=theme.SURFACE, width=px(inner_l), height=px(270))
-        self.left_box.pack_propagate(False)
-        self.left_box.pack()
+        # ---- title row: page name, Apply live / Save to mouse
+        title = tk.Frame(self.frame, bg=theme.BG, height=px(self.TITLE_H))
+        title.pack(fill="x")
+        title.pack_propagate(False)
+        make_label(title, ui, "Lighting", "page_title", theme.TEXT, theme.BG).pack(side="left")
+        self.save_btn = Button(title, ui, "SAVE TO MOUSE", lambda: self.ctl.lighting_apply(save=True),
+                               variant="primary", width=170, height=32, icon=icons.chip_glyph)
+        self.save_btn.pack(side="right")
+        self.apply_btn = Button(title, ui, "APPLY LIVE", lambda: self.ctl.lighting_apply(save=False),
+                                variant="secondary", width=112, height=32)
+        self.apply_btn.pack(side="right", padx=(0, px(8)))
+        # Why a button is (not) available; the controller keeps these current (set_actions).
+        self._tips = {"apply": "", "save": ""}
+        Tooltip(self.apply_btn, ui, lambda: self._tips["apply"])
+        Tooltip(self.save_btn, ui, lambda: self._tips["save"])
+
+        body = tk.Frame(self.frame, bg=theme.BG)
+        body.pack(fill="both", expand=True, pady=(px(10), 0))
+        body_h = height - self.TITLE_H - 10
+        pad = self.PAD
+
+        # ---- left panel: lights, brightness, presets
+        left_w = self.LEFT_W
+        inner_l = left_w - 2 * pad
+        self.left_card, self.left_box = panel(body, ui, left_w, body_h, padx=pad, pady=14)
+        self.left_card.pack(side="left", anchor="n")
         hdr = tk.Frame(self.left_box, bg=theme.SURFACE)
         hdr.pack(fill="x")
         make_label(hdr, ui, "LIGHTS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         Toggle(hdr, ui, self.enabled_var, self._on_enabled, bg=theme.SURFACE).pack(side="right")
         row = tk.Frame(self.left_box, bg=theme.SURFACE)
         row.pack(fill="x", pady=(px(14), 0))
-        make_label(row, ui, "Brightness", "small", theme.TEXT_2, theme.SURFACE).pack(side="left")
-        self.bri_label = make_label(row, ui, f"{cfg.brightness}%", "small", theme.TEXT, theme.SURFACE)
+        make_label(row, ui, "BRIGHTNESS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        self.bri_label = make_label(row, ui, f"{cfg.brightness}%", "mono", theme.TEXT, theme.SURFACE)
         self.bri_label.pack(side="right")
         self.bri_slider = Slider(self.left_box, ui, 0, 100, 5, cfg.brightness, self._on_brightness, width=inner_l)
-        self.bri_slider.pack(anchor="w", pady=(px(4), 0))
+        self.bri_slider.pack(anchor="w", pady=(px(6), 0))
         phdr = tk.Frame(self.left_box, bg=theme.SURFACE)
         phdr.pack(fill="x", pady=(px(16), px(6)))
         make_label(phdr, ui, "PRESETS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        Button(phdr, ui, f"{ui.icon('add')}  New", self.new_preset, variant="chip", width=64, height=24, radius=6,
+        Button(phdr, ui, f"{ui.icon('add')} NEW", self.new_preset, variant="chip", width=60, height=24, radius=4,
                bg=theme.SURFACE).pack(side="right")
         self.preset_list = PresetList(self.left_box, ui, inner_l, self)
         self.preset_list.pack(fill="both", expand=True)
 
-        # ---- right card: effect editor + preview
-        self.right_card = Card(self.frame, ui, right_width, padx=card_pad_x, pady=16)
-        self.right_card.grid(row=0, column=1, sticky="n", padx=(px(column_gap), 0))
-        inner_r = right_width - 2 * card_pad_x
-        preview_w, gap = 150, 16
-        editor_w = inner_r - preview_w - gap
-        self.right_box = tk.Frame(self.right_card.body, bg=theme.SURFACE, width=px(inner_r), height=px(270))
-        self.right_box.pack_propagate(False)
-        self.right_box.pack()
-        editor = tk.Frame(self.right_box, bg=theme.SURFACE, width=px(editor_w))
-        editor.pack(side="left", fill="y")
-        make_label(editor, ui, "EFFECT", "label", theme.MUTED, theme.SURFACE).pack(anchor="w")
-        self.tiles = EffectTiles(editor, ui, editor_w, self._on_effect)
-        self.tiles.pack(anchor="w", pady=(px(8), 0))
-        chdr = tk.Frame(editor, bg=theme.SURFACE, height=px(20), width=px(editor_w))
-        chdr.pack(fill="x", pady=(px(14), px(6)))
+        # ---- right panel: preview band and effect editor
+        right_w = width - left_w - self.GAP
+        inner_r = right_w - 2 * pad
+        self.right_card, self.right_box = panel(body, ui, right_w, body_h, padx=pad, pady=14)
+        self.right_card.pack(side="right", anchor="n")
+        self.preview = LedPreview(self.right_box, ui, inner_r, 92, mouse_photo)
+        self.preview.pack(anchor="w")
+        on_mouse = tk.Frame(self.preview, bg=theme.BG)
+        lbl = make_label(on_mouse, ui, "ON THE MOUSE", "label", theme.TEXT_2, theme.BG, cursor="hand2")
+        lbl.pack(side="left", padx=(0, px(8)))
+        lbl.bind("<Button-1>", lambda e: (self.preview_var.set(not self.preview_var.get()), self._on_preview_toggle()))
+        Toggle(on_mouse, ui, self.preview_var, self._on_preview_toggle, width=26, height=14, bg=theme.BG).pack(side="left")
+        Tooltip(lbl, ui, lambda: "Play the effect on the mouse too while you edit it on this page.")
+        self.preview.place_extra(on_mouse)
+        self._preview_w = inner_r
+        self._mouse_photo = mouse_photo
+
+        editor = self.right_box
+        make_label(editor, ui, "EFFECT", "label", theme.MUTED, theme.SURFACE).pack(anchor="w", pady=(px(12), 0))
+        self.tiles = EffectTiles(editor, ui, inner_r, self._on_effect)
+        self.tiles.pack(anchor="w", pady=(px(6), 0))
+        chdr = tk.Frame(editor, bg=theme.SURFACE, height=px(20), width=px(inner_r))
+        chdr.pack(fill="x", pady=(px(10), px(4)))
         chdr.pack_propagate(False)
         make_label(chdr, ui, "COLORS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         self.smooth_var = tk.BooleanVar(value=True)
         self.smooth_box = tk.Frame(chdr, bg=theme.SURFACE)
-        self._smooth_toggle = Toggle(self.smooth_box, ui, self.smooth_var, self._on_smooth, width=30, height=16,
+        self._smooth_toggle = Toggle(self.smooth_box, ui, self.smooth_var, self._on_smooth, width=26, height=14,
                                      bg=theme.SURFACE)
         self._smooth_toggle.pack(side="right")
-        make_label(self.smooth_box, ui, "Smooth blend", "tiny", theme.TEXT_3, theme.SURFACE).pack(
+        make_label(self.smooth_box, ui, "SMOOTH BLEND", "label", theme.TEXT_2, theme.SURFACE).pack(
             side="right", padx=(0, px(8)))
-        self.colors = ColorEditor(editor, ui, editor_w, self._on_colors, recents=cfg.recent_colors,
+        self.colors = ColorEditor(editor, ui, inner_r, self._on_colors, recents=cfg.recent_colors,
                                   on_recents=lambda: self.ctl.lighting_changed("recents"))
         self.colors.pack(anchor="w")
         shdr = tk.Frame(editor, bg=theme.SURFACE)
-        shdr.pack(fill="x", pady=(px(12), 0))
+        shdr.pack(fill="x", pady=(px(8), 0))
         self.speed_title = make_label(shdr, ui, "SPEED", "label", theme.MUTED, theme.SURFACE)
         self.speed_title.pack(side="left")
-        self.speed_label = make_label(shdr, ui, "", "small", theme.TEXT, theme.SURFACE)
+        self.speed_label = make_label(shdr, ui, "", "mono", theme.TEXT, theme.SURFACE)
         self.speed_label.pack(side="right")
-        self.speed_slider = Slider(editor, ui, SPEED_MIN, SPEED_MAX, 1, 50, self._on_speed, width=editor_w)
+        self.speed_slider = Slider(editor, ui, SPEED_MIN, SPEED_MAX, 1, 50, self._on_speed, width=inner_r)
         self.speed_slider.pack(anchor="w", pady=(px(4), 0))
-        self.preview = LedPreview(self.right_box, ui, preview_w, 270, mouse_photo)
-        self.preview.pack(side="right", fill="y")
-        self._preview_w = preview_w
-        self._mouse_photo = mouse_photo
-
-        # ---- bottom bars
-        bar = Card(self.frame, ui, left_width, padx=16, pady=11, radius=10)
-        bar.grid(row=1, column=0, sticky="s", pady=(px(section_gap), 0))
-        Toggle(bar.body, ui, self.preview_var, self._on_preview_toggle, width=30, height=16,
-               bg=theme.SURFACE).pack(side="left")
-        lbl = make_label(bar.body, ui, "Preview on the mouse while editing", "small", theme.TEXT_2, theme.SURFACE,
-                         cursor="hand2")
-        lbl.pack(side="left", padx=(px(10), 0))
-        lbl.bind("<Button-1>", lambda e: (self.preview_var.set(not self.preview_var.get()), self._on_preview_toggle()))
-        actions = tk.Frame(self.frame, bg=theme.BG)
-        actions.grid(row=1, column=1, sticky="s", padx=(px(column_gap), 0), pady=(px(section_gap), 0))
-        gap_b = 10
-        self.apply_btn = Button(actions, ui, "Apply live", lambda: self.ctl.lighting_apply(save=False),
-                                variant="secondary", width=actions_live_width, height=40)
-        self.apply_btn.pack(side="left")
-        self.save_btn = Button(actions, ui, "Save to mouse", lambda: self.ctl.lighting_apply(save=True),
-                               variant="primary", width=right_width - actions_live_width - gap_b, height=40,
-                               icon=icons.chip_glyph)
-        self.save_btn.pack(side="left", padx=(px(gap_b), 0))
-        # Why a button is (not) available; the controller keeps these current (set_actions).
-        self._tips = {"apply": "", "save": ""}
-        Tooltip(self.apply_btn, ui, lambda: self._tips["apply"])
-        Tooltip(self.save_btn, ui, lambda: self._tips["save"])
-        self.frame.grid_rowconfigure(1, weight=0)
         self.load_active()
-
-    # ---- layout --------------------------------------------------------------------
-    def fit_height(self, card_height_px: int) -> None:
-        """Make both cards exactly `card_height_px` tall (the dashboard's card row)."""
-        body_h = max(self.ui.px(200), card_height_px - 2 * self.ui.px(16))
-        self.left_box.configure(height=body_h)
-        self.right_box.configure(height=body_h)
-        self.preview.set_height(body_h)
 
     # ---- state -----------------------------------------------------------------------
     @property
@@ -837,11 +833,11 @@ class LightingPage:
 
     def _update_caption(self) -> None:
         if not self.enabled_var.get():
-            self.preview.set_caption("Lights off", "Switch Lights on to edit the effect.")
+            self.preview.set_caption("LIGHTS OFF", "Switch Lights on to edit the effect.")
         elif self.preview_var.get():
-            self.preview.set_caption("Live preview", "Shown on the mouse too while this page is open.")
+            self.preview.set_caption("LIVE PREVIEW", "Shown on the mouse too while this page is open.")
         else:
-            self.preview.set_caption("Preview", "Apply live or Save to mouse to see it on the mouse.")
+            self.preview.set_caption("PREVIEW", "Apply live or Save to mouse to see it on the mouse.")
 
     def _changed(self, preset: Preset, restart_clock: bool = False) -> None:
         self.cfg.replace(preset)

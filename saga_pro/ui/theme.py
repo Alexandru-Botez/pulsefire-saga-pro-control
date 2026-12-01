@@ -1,34 +1,39 @@
 """
-"Crimson Core" design tokens shared by the settings window, the app icon and the tray badge.
+"Telemetry" design tokens shared by the settings window, the tray panel, the app icon and the
+tray badge: near-black panels with hairline borders, monospace labels, light numerals and the
+HyperX red as the only accent. Each DPI stage keeps its own LED color.
 """
 
 from typing import Optional
 
 # Surfaces
-BG = "#0D0E12"           # window background, inset fields, segmented track
-SURFACE = "#16171D"      # cards
-SURFACE_2 = "#1F2028"    # raised controls, active stage row, stat tiles
-SURFACE_HOVER = "#262731"
-FIELD = "#0D0E12"
+BG = "#0A0A0A"           # window background, inset fields
+SIDEBAR = "#0D0D0E"      # navigation column
+SURFACE = "#0F0F10"      # panels
+SURFACE_2 = "#17171A"    # raised: selected page, selected segment, active stage, tiles
+SURFACE_HOVER = "#1C1C1F"
+FIELD = "#0A0A0A"
 
 # Lines
-BORDER = "#2A2B35"
-BORDER_STRONG = "#3A3B47"
-TRACK = "#2A2B35"
-TRACK_ON_RAISED = "#33343F"
+HAIRLINE = "#1A1A1D"     # dividers inside panels
+BORDER = "#1F1F22"       # panel borders
+BORDER_STRONG = "#2A2A2E"   # control borders (segments, secondary buttons, fields)
+TRACK = "#26262A"        # slider tracks, switch when off
+TRACK_ON_RAISED = "#2E2E33"
 
 # Text
 TEXT = "#F2F2F5"
-TEXT_2 = "#C9CAD3"
-TEXT_3 = "#A9ABB8"
-MUTED = "#8D8F9E"
-DISABLED = "#4A4B55"
+TEXT_2 = "#B8B8BF"
+TEXT_3 = "#A3A3AB"
+MUTED = "#8E8E95"        # labels (5.8:1 on the panels)
+DIM = "#5E5E66"          # decoration only (ticks, separators): never text that has to be read
+DISABLED = "#4A4A52"
 
 # Brand & states
 ACCENT = "#E31837"          # HyperX red (white text on it: 4.7:1)
 ACCENT_HOVER = "#F0223F"
 ACCENT_PRESSED = "#C11430"
-SUCCESS = "#2ED47A"
+SUCCESS = "#3DDC84"
 WARNING = "#FFB224"
 DANGER = "#FF4D5E"
 INFO = "#3BB8FF"

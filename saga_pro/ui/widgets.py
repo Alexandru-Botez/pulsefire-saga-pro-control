@@ -1,5 +1,5 @@
 """
-Custom-drawn Tk widgets for the "Crimson Core" design.
+Custom-drawn Tk widgets for the "Telemetry" design.
 
 Tk canvases don't anti-alias shapes on Windows, so every rounded shape is rendered
 by gfx.py into a PNG and shown as a Tk PhotoImage. Text stays native Tk text.
@@ -9,11 +9,10 @@ All sizes are given in 96-DPI pixels and scaled with Ui.px().
 from __future__ import annotations
 
 import math
-import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections import OrderedDict
-from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
 
 from . import theme
 from .gfx import (
@@ -21,7 +20,6 @@ from .gfx import (
     mix,
     png_base64,
     rgb_to_hex,
-    ring_gauge_pixels,
     rounded_rect_pixels,
     sd_circle,
     sd_round_rect,
@@ -29,6 +27,8 @@ from .gfx import (
 )
 
 WHITE = "#FFFFFF"
+SEG_SELECTED = "#1F1F23"     # selected segment
+SEG_HOVER = "#141416"
 
 
 def _hex(color) -> str:
@@ -54,22 +54,37 @@ class Ui:
         self.family = pick("Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans") or "TkDefaultFont"
         self.family_display = pick("Segoe UI Variable Display", "Segoe UI", "Inter Display", "Inter") or self.family
         self.icon_family = pick("Segoe Fluent Icons", "Segoe MDL2 Assets")
-        f, d = self.family, self.family_display
+        self.mono = pick("Consolas", "Cascadia Mono", "DejaVu Sans Mono", "Courier New") or "TkFixedFont"
+        light = pick("Segoe UI Variable Display Light", "Segoe UI Light", "Segoe UI Semilight")
+        semibold = pick("Segoe UI Variable Display Semib", "Segoe UI Semibold")
+        f, d, m = self.family, self.family_display, self.mono
+
+        def lighter(size: int) -> tuple:
+            return (light, size) if light else (d, size)
+
+        def heavier(size: int) -> tuple:
+            return (semibold, size) if semibold else (d, size, "bold")
+
         self.fonts = {
-            "title": (f, 11, "bold"),
-            "label": (f, 8, "bold"),
+            "title": heavier(10),          # device name
+            "label": (m, 8),               # SECTION LABELS, in capitals
+            "mono": (m, 9),
+            "mono_bold": (m, 9, "bold"),
             "body": (f, 10),
             "body_bold": (f, 10, "bold"),
             "small": (f, 9),
             "tiny": (f, 8),
-            "button": (f, 10, "bold"),
-            "chip": (f, 8, "bold"),
-            "seg": (f, 10, "bold"),
-            "field": (f, 10, "bold"),
-            "stat": (d, 12, "bold"),
-            "state": (d, 12, "bold"),
-            "ring": (d, 16, "bold"),
-            "ring_label": (f, 7, "bold"),
+            "button": (m, 9, "bold"),
+            "chip": (m, 8),
+            "seg": (m, 9),
+            "nav": (m, 9),
+            "field": (m, 10),
+            "stat": lighter(14),           # sidebar read-outs
+            "big": lighter(19),            # tiles
+            "panel_big": lighter(30),      # tray panel battery
+            "hero": heavier(38),           # active DPI on the Performance page
+            "page_title": heavier(14),
+            "ring": (d, 16, "bold"),       # on-screen DPI
             "icon": (self.icon_family or f, 11 if self.icon_family else 12),
             "icon_small": (self.icon_family or f, 8 if self.icon_family else 9),
         }
@@ -88,7 +103,7 @@ class Ui:
         "sync": ("", "…"),
         "add": ("", "+"),
         "edit": ("", "✎"),
-        "delete": ("", "×"),
+        "delete": ("", "×"),
     }
 
     def icon(self, name: str) -> str:
@@ -155,10 +170,6 @@ class Ui:
     def cached_images(self) -> int:
         return len(self._images) + len(self._volatile)
 
-    def ring(self, size: int, radius: float, width: float, frac: float, color, track, bg) -> tk.PhotoImage:
-        key = ("ring", size, radius, width, round(frac, 3), _hex(color), _hex(track), _hex(bg))
-        return self._photo(key, lambda: (size, size, ring_gauge_pixels(size, radius, width, frac, color, track, bg), 3))
-
 
 def make_label(parent: tk.Misc, ui: Ui, text: str, font: str, fg: str, bg: str, **kw) -> tk.Label:
     return tk.Label(parent, text=text, font=ui.font(font), fg=fg, bg=bg, bd=0, padx=0, pady=0, **kw)
@@ -173,13 +184,44 @@ def cancel_after(widget: tk.Misc, job: Optional[str]) -> None:
             pass
 
 
+def led_image(ui: Ui, box: float, dot: float, color, glow: float = 0.0, hollow: bool = False,
+              ring: Optional[str] = None) -> tk.PhotoImage:
+    """A stage LED: a `dot` px disc in its color with a soft glow around it (`glow` 0..1), centered
+    in a `box` px square (96-DPI px). `hollow` draws only the outline (stage switched off), `ring`
+    a thin outer ring (hover, keyboard focus). Any color can come in, so the image is cached as
+    volatile: whoever shows it keeps a reference."""
+    n = max(4, ui.px(box))
+    r = max(1.5, dot * ui.scale / 2.0)
+    color = _hex(color)
+    glow = round(max(0.0, min(1.0, glow)), 2)
+
+    def build() -> Image:
+        img = Image(n, n)
+        c = n / 2.0
+        if glow > 0 and not hollow:
+            step = max(1.0, (c - r - 0.5) / 4.0)
+            for i, alpha in enumerate((0.22, 0.13, 0.07, 0.035), 1):
+                img.fill(sd_circle(c, c, r + step * i), color, opacity=alpha * glow)
+        if ring:
+            rw = max(1.0, ui.scale)
+            img.fill(sd_subtract(sd_circle(c, c, c - 0.5), sd_circle(c, c, c - 0.5 - rw)), ring)
+        if hollow:
+            w = max(1.25, 1.5 * ui.scale)
+            img.fill(sd_subtract(sd_circle(c, c, r), sd_circle(c, c, r - w)), color)
+        else:
+            img.fill(sd_circle(c, c, r), color)
+        return img
+
+    return ui.gfx_image(("led", n, round(r, 2), color, glow, hollow, ring), build, volatile=True)
+
+
 # --------------------------------------------------------------------------- containers
 
 class Card(tk.Canvas):
-    """Rounded card with a 1 px border; put children inside `.body`."""
+    """Panel with a 1 px border; put children inside `.body`."""
 
-    def __init__(self, parent: tk.Misc, ui: Ui, width: int, padx: int = 20, pady: int = 16,
-                 radius: int = 12, fill: str = theme.SURFACE, border: str = theme.BORDER,
+    def __init__(self, parent: tk.Misc, ui: Ui, width: int, padx: int = 16, pady: int = 14,
+                 radius: int = 8, fill: str = theme.SURFACE, border: str = theme.BORDER,
                  bg: str = theme.BG) -> None:
         self.ui = ui
         self._cw = ui.px(width)
@@ -204,27 +246,38 @@ class Card(tk.Canvas):
         self.itemconfigure(self._bg_item, image=img)
 
 
+def panel(parent: tk.Misc, ui: Ui, width: int, height: int, padx: int = 16, pady: int = 14,
+          bg: str = theme.BG, fill: str = theme.SURFACE) -> Tuple[Card, tk.Frame]:
+    """A Card of a fixed size: (card, box), where `box` is the inner frame to fill."""
+    card = Card(parent, ui, width, padx=padx, pady=pady, fill=fill, bg=bg)
+    box = tk.Frame(card.body, bg=fill, width=ui.px(width - 2 * padx), height=ui.px(height - 2 * pady))
+    box.pack_propagate(False)
+    box.pack()
+    return card, box
+
+
 # --------------------------------------------------------------------------- buttons
 
 class Button(tk.Canvas):
+    # fill None: the background the button sits on (outlined buttons)
     VARIANTS = {
         "primary": dict(fill=theme.ACCENT, hover=theme.ACCENT_HOVER, pressed=theme.ACCENT_PRESSED,
                         border=None, fg=WHITE, font="button"),
-        "secondary": dict(fill=theme.SURFACE_2, hover=theme.SURFACE_HOVER, pressed="#1A1B22",
-                          border="#2E2F3A", fg=theme.TEXT, font="button"),
-        "chip": dict(fill=theme.SURFACE_2, hover=theme.SURFACE_HOVER, pressed=theme.BORDER,
-                     border=None, fg=theme.TEXT_2, font="chip"),
-        "icon": dict(fill=theme.SURFACE_2, hover=theme.SURFACE_HOVER, pressed="#1A1B22",
-                     border="#2E2F3A", fg="#D6D7DE", font="icon"),
+        "secondary": dict(fill=None, hover=theme.SURFACE_HOVER, pressed=theme.SURFACE_2,
+                          border=theme.BORDER_STRONG, fg=theme.TEXT, font="button"),
+        "chip": dict(fill=None, hover=theme.SURFACE_HOVER, pressed=theme.SURFACE_2,
+                     border=theme.BORDER_STRONG, fg=theme.TEXT_2, font="chip"),
+        "icon": dict(fill=None, hover=theme.SURFACE_HOVER, pressed=theme.SURFACE_2,
+                     border=theme.BORDER_STRONG, fg=theme.TEXT_2, font="icon"),
     }
 
-    DISABLED_FILL = "#191A20"
-    DISABLED_FG = "#5C5E6B"
+    DISABLED_FILL = "#121214"
+    DISABLED_FG = "#55555D"
     ICON_SIZE = 16          # 96-DPI px
     ICON_GAP = 8
 
     def __init__(self, parent: tk.Misc, ui: Ui, text: str, command: Callable[[], None],
-                 variant: str = "secondary", width: int = 120, height: int = 40, radius: int = 10,
+                 variant: str = "secondary", width: int = 120, height: int = 40, radius: int = 6,
                  bg: str = theme.BG, font: Optional[str] = None,
                  icon: Optional[Callable[[int, str], Image]] = None) -> None:
         self.ui = ui
@@ -232,6 +285,7 @@ class Button(tk.Canvas):
         self._cw, self._ch, self._r = ui.px(width), ui.px(height), ui.px(radius)
         super().__init__(parent, width=self._cw, height=self._ch, bg=bg, highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=1)
+        self._bgc = bg
         self._command = command
         self._state = "normal"
         self._enabled = True
@@ -258,6 +312,9 @@ class Button(tk.Canvas):
             self.itemconfigure(self._txt, anchor="center")
             return
         s, gap = self.ui.px(self.ICON_SIZE), self.ui.px(self.ICON_GAP)
+        if not text:
+            self.coords(self._icon_item, round((self._cw - s) / 2), self._ch / 2)
+            return
         x0 = (self._cw - (s + gap + self.ui.measure(text, self._font_key))) / 2
         self.coords(self._icon_item, round(x0), self._ch / 2)
         self.coords(self._txt, x0 + s + gap, self._ch / 2)
@@ -269,7 +326,7 @@ class Button(tk.Canvas):
             # Flat and dim, no border: reads as "nothing to do here" next to an enabled button.
             fill, fg, border = self.DISABLED_FILL, self.DISABLED_FG, None
         else:
-            fill = {"hover": v["hover"], "pressed": v["pressed"]}.get(self._state, v["fill"])
+            fill = {"hover": v["hover"], "pressed": v["pressed"]}.get(self._state, v["fill"]) or self._bgc
             fg, border = v["fg"], v["border"]
         bw = max(1, self.ui.px(1)) if (border or self._focus) else 0
         if self._focus:
@@ -393,81 +450,14 @@ class Tooltip:
             self._tip = None
 
 
-class PopupMenu:
-    """Small dark menu under a widget, in the app's own look (tk.Menu is always light on
-    Windows). `items` are (label, checked, command) tuples, or None for a separator.
-    It closes on a choice, Escape, or a click anywhere else."""
-
-    def __init__(self, anchor: tk.Misc, ui: Ui, items: Sequence[Optional[Tuple[str, bool, Callable[[], None]]]],
-                 width: int = 190) -> None:
-        self.ui = ui
-        self.closed_at: Optional[float] = None
-        px = ui.px
-        top = self.top = tk.Toplevel(anchor)
-        top.wm_overrideredirect(True)
-        top.attributes("-topmost", True)
-        top.configure(bg=theme.BORDER_STRONG)
-        body = tk.Frame(top, bg=theme.SURFACE_2, padx=px(4), pady=px(4))
-        body.pack(padx=1, pady=1)
-        self.rows: List[Tuple[str, bool, Callable[[], None]]] = []
-        for item in items:
-            if item is None:
-                tk.Frame(body, bg=theme.BORDER, height=max(1, px(1)), width=px(width)).pack(fill="x", pady=px(4))
-                continue
-            label, checked, command = item
-            self.rows.append(item)
-            row = tk.Frame(body, bg=theme.SURFACE_2, cursor="hand2", width=px(width), height=px(28))
-            row.pack_propagate(False)
-            row.pack(fill="x")
-            mark = tk.Label(row, text=ui.icon("check") if checked else "", font=ui.font("icon_small"),
-                            fg=theme.ACCENT, bg=theme.SURFACE_2, width=2, cursor="hand2")
-            mark.pack(side="left", padx=(px(4), px(4)))
-            text = tk.Label(row, text=label, font=ui.font("small"), fg=theme.TEXT if checked else theme.TEXT_2,
-                            bg=theme.SURFACE_2, anchor="w", cursor="hand2")
-            text.pack(side="left", fill="x", expand=True)
-            parts = (row, mark, text)
-            for w in parts:
-                w.bind("<Enter>", lambda e, ps=parts: [p.configure(bg=theme.SURFACE_HOVER) for p in ps])
-                w.bind("<Leave>", lambda e, ps=parts: [p.configure(bg=theme.SURFACE_2) for p in ps])
-                w.bind("<ButtonRelease-1>", lambda e, c=command: self.choose(c))
-        top.update_idletasks()
-        w, h = top.winfo_reqwidth(), top.winfo_reqheight()
-        x = anchor.winfo_rootx()
-        y = anchor.winfo_rooty() + anchor.winfo_height() + px(4)
-        sw, sh = anchor.winfo_screenwidth(), anchor.winfo_screenheight()
-        if y + h > sh:
-            y = anchor.winfo_rooty() - h - px(4)
-        top.geometry(f"+{max(0, min(x, sw - w))}+{max(0, y)}")
-        top.bind("<Escape>", lambda e: self.close())
-        top.bind("<FocusOut>", lambda e: self.close() if e.widget is top else None)
-        top.focus_force()
-
-    @property
-    def alive(self) -> bool:
-        return self.closed_at is None
-
-    def choose(self, command: Callable[[], None]) -> None:
-        self.close()
-        command()
-
-    def close(self) -> None:
-        if self.closed_at is not None:
-            return
-        self.closed_at = time.monotonic()
-        try:
-            self.top.destroy()
-        except tk.TclError:
-            pass
-
-
 # --------------------------------------------------------------------------- segmented control
 
 class Segmented(tk.Canvas):
-    """Pill-style single choice control with a sliding red selection."""
+    """Row of flat choices in a thin frame; the selected one is raised, with a red underline."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, options: Sequence[Tuple[int, str]], variable: tk.IntVar,
-                 on_change: Callable[[int], None], width: int, height: int = 38,
-                 bg: str = theme.SURFACE) -> None:
+                 on_change: Callable[[int], None], width: int, height: int = 32,
+                 bg: str = theme.SURFACE, font: str = "seg") -> None:
         self.ui = ui
         self._opts = list(options)
         self._var = variable
@@ -475,25 +465,30 @@ class Segmented(tk.Canvas):
         self._cw, self._ch = ui.px(width), ui.px(height)
         super().__init__(parent, width=self._cw, height=self._ch, bg=bg, highlightthickness=0, bd=0,
                          cursor="hand2", takefocus=1)
-        self._pad = ui.px(3)
+        self._pad = ui.px(2)
         self._gap = ui.px(2)
         n = len(self._opts)
         self._seg_w = (self._cw - 2 * self._pad - (n - 1) * self._gap) / n
         pill_w = int(round(self._seg_w))
         pill_h = self._ch - 2 * self._pad
+        bw = max(1, ui.px(1))
         self._track_imgs = {
-            False: ui.rrect(self._cw, self._ch, ui.px(10), theme.BG, None, "#23242D", max(1, ui.px(1))),
-            True: ui.rrect(self._cw, self._ch, ui.px(10), theme.BG, None, theme.BORDER_STRONG, max(1, ui.px(1))),
+            False: ui.rrect(self._cw, self._ch, ui.px(6), bg, None, theme.BORDER_STRONG, bw),
+            True: ui.rrect(self._cw, self._ch, ui.px(6), bg, None, theme.DISABLED, bw),
         }
         self._track = self.create_image(0, 0, anchor="nw", image=self._track_imgs[False])
-        hover_img = ui.rrect(pill_w, pill_h, ui.px(8), "#1B1C23")
-        self._hover = self.create_image(-1000, self._pad, anchor="nw", image=hover_img)
+        self._hover = self.create_image(-1000, self._pad, anchor="nw",
+                                        image=ui.rrect(pill_w, pill_h, ui.px(4), SEG_HOVER))
         self._pill = self.create_image(self._x(0), self._pad, anchor="nw",
-                                       image=ui.rrect(pill_w, pill_h, ui.px(8), theme.ACCENT))
+                                       image=ui.rrect(pill_w, pill_h, ui.px(4), SEG_SELECTED))
+        bar_h = max(2, ui.px(2))
+        self._bar_dy = pill_h - bar_h
+        self._bar = self.create_image(self._x(0), self._pad + self._bar_dy, anchor="nw",
+                                      image=ui.rrect(pill_w, bar_h, 0, theme.ACCENT))
         self._texts = []
         for i, (_, label) in enumerate(self._opts):
             self._texts.append(self.create_text(self._x(i) + self._seg_w / 2, self._ch / 2, text=label,
-                                                font=ui.font("seg"), fill=theme.TEXT_3))
+                                                font=ui.font(font), fill=theme.MUTED))
         self._hover_idx: Optional[int] = None
         self._anim: Optional[str] = None
         self.bind("<Motion>", self._on_motion)
@@ -553,12 +548,16 @@ class Segmented(tk.Canvas):
     def _paint_texts(self) -> None:
         sel = self._selected_index()
         for i, t in enumerate(self._texts):
-            color = WHITE if i == sel else (theme.TEXT if i == self._hover_idx else theme.TEXT_3)
+            color = WHITE if i == sel else (theme.TEXT if i == self._hover_idx else theme.MUTED)
             self.itemconfigure(t, fill=color)
         if self._hover_idx is not None and self._hover_idx != sel:
             self.coords(self._hover, self._x(self._hover_idx), self._pad)
         else:
             self.coords(self._hover, -1000, self._pad)
+
+    def _place(self, x: float) -> None:
+        self.coords(self._pill, x, self._pad)
+        self.coords(self._bar, x, self._pad + self._bar_dy)
 
     def refresh(self, animate: bool = True) -> None:
         """Move the selection to the variable's current value."""
@@ -569,14 +568,14 @@ class Segmented(tk.Canvas):
             self._anim = None
         start = self.coords(self._pill)[0]
         if not animate or abs(start - target) < 1:
-            self.coords(self._pill, target, self._pad)
+            self._place(target)
             return
         steps = 7
 
         def tick(i: int = 1) -> None:
             t = i / steps
             ease = 1 - (1 - t) ** 3
-            self.coords(self._pill, start + (target - start) * ease, self._pad)
+            self._place(start + (target - start) * ease)
             if i < steps:
                 self._anim = self.after(14, tick, i + 1)
             else:
@@ -591,7 +590,7 @@ class Toggle(tk.Canvas):
     """Switch bound to a BooleanVar (redraws itself when the variable changes)."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, variable: tk.BooleanVar, command: Optional[Callable[[], None]],
-                 width: int = 36, height: int = 20, bg: str = theme.SURFACE) -> None:
+                 width: int = 30, height: int = 16, bg: str = theme.SURFACE) -> None:
         self.ui = ui
         self._var = variable
         self._command = command
@@ -638,7 +637,7 @@ class Toggle(tk.Canvas):
             img.fill(sd_round_rect(1, 1, w - 1, h - 1, r - 1), mix(theme.TRACK, theme.ACCENT, t))
         else:
             img.fill(sd_round_rect(0, 0, w, h, r), mix(theme.TRACK, theme.ACCENT, t))
-        pad = max(2.0, h * 0.15)
+        pad = max(2.0, h * 0.17)
         d = h - 2 * pad
         x = pad + (w - 2 * pad - d) * t
         img.fill(sd_circle(x + d / 2, h / 2.0, d / 2.0), mix(theme.MUTED, WHITE, t))
@@ -681,111 +680,117 @@ class Toggle(tk.Canvas):
         self.configure(bg=bg)
 
 
-# --------------------------------------------------------------------------- small round controls
+# --------------------------------------------------------------------------- LEDs
 
-class ColorDot(tk.Canvas):
-    """LED color swatch: color disc, transparent gap, thin outer ring."""
+class Led(tk.Canvas):
+    """A stage LED (colored dot with a glow). With a `command` it is a button: the stage color."""
 
-    def __init__(self, parent: tk.Misc, ui: Ui, color: str, command: Callable[[], None],
-                 size: int = 18, bg: str = theme.SURFACE) -> None:
-        self.ui = ui
-        self._n = ui.px(size)
-        super().__init__(parent, width=self._n, height=self._n, bg=bg, highlightthickness=0, bd=0,
-                         cursor="hand2", takefocus=1)
-        self._color = color
-        self._hover = False
-        self._focus = False
-        self._dim = False
-        self._command = command
-        self._photo_ref: Optional[tk.PhotoImage] = None     # shown image (volatile cache entry)
-        self._img = self.create_image(0, 0, anchor="nw")
-        self.bind("<Button-1>", lambda e: command())
-        self.bind("<KeyPress-space>", lambda e: command())
-        self.bind("<Return>", lambda e: command())
-        self.bind("<Enter>", lambda e: self._set(hover=True))
-        self.bind("<Leave>", lambda e: self._set(hover=False))
-        self.bind("<FocusIn>", lambda e: self._set(focus=True))
-        self.bind("<FocusOut>", lambda e: self._set(focus=False))
-        self._paint()
-
-    def _set(self, **kw) -> None:
-        for k, v in kw.items():
-            setattr(self, "_" + k, v)
-        self._paint()
-
-    def _paint(self) -> None:
-        n = self._n
-        ring = theme.TEXT_2 if (self._hover or self._focus) else theme.BORDER_STRONG
-        color = self._color if not self._dim else rgb_to_hex(mix(self._color, theme.SURFACE, 0.6))
-        rw = max(1.0, self.ui.scale)
-        gap = max(2.0, 2 * self.ui.scale)
-
-        def build() -> Image:
-            img = Image(n, n)
-            c = n / 2.0
-            img.fill(sd_subtract(sd_circle(c, c, c), sd_circle(c, c, c - rw)), ring)
-            img.fill(sd_circle(c, c, c - rw - gap), color)
-            return img
-
-        self._photo_ref = self.ui.gfx_image(("dot", n, color, ring), build, volatile=True)
-        self.itemconfigure(self._img, image=self._photo_ref)
-
-    def set_color(self, color: str, dim: bool = False) -> None:
-        self._color = color
-        self._dim = dim
-        self._paint()
-
-    def set_bg(self, bg: str) -> None:
-        self.configure(bg=bg)
-
-
-class RadioDot(tk.Canvas):
-    def __init__(self, parent: tk.Misc, ui: Ui, command: Callable[[], None], size: int = 16,
+    def __init__(self, parent: tk.Misc, ui: Ui, color, command: Optional[Callable[[], None]] = None,
+                 box: int = 18, dot: float = 9, glow: float = 0.0, hollow: bool = False,
                  bg: str = theme.SURFACE) -> None:
         self.ui = ui
-        self._n = ui.px(size)
+        self._n = ui.px(box)
         super().__init__(parent, width=self._n, height=self._n, bg=bg, highlightthickness=0, bd=0,
-                         cursor="hand2", takefocus=1)
-        self._selected = False
+                         cursor="hand2" if command else "", takefocus=1 if command else 0)
+        self._box, self._dot = box, dot
+        self._color, self._glow, self._hollow = _hex(color), glow, hollow
+        self._hover = False
         self._focus = False
-        self._img = self.create_image(0, 0, anchor="nw")
-        self.bind("<Button-1>", lambda e: command())
-        self.bind("<KeyPress-space>", lambda e: command())
-        self.bind("<FocusIn>", lambda e: self._set_focus(True))
-        self.bind("<FocusOut>", lambda e: self._set_focus(False))
+        self._photo_ref: Optional[tk.PhotoImage] = None     # shown image (volatile cache entry)
+        self._img = self.create_image(self._n / 2, self._n / 2, anchor="center")
+        if command is not None:
+            for seq in ("<Button-1>", "<KeyPress-space>", "<Return>"):
+                self.bind(seq, lambda e: command())
+            self.bind("<Enter>", lambda e: self._set_flag(hover=True))
+            self.bind("<Leave>", lambda e: self._set_flag(hover=False))
+            self.bind("<FocusIn>", lambda e: self._set_flag(focus=True))
+            self.bind("<FocusOut>", lambda e: self._set_flag(focus=False))
         self._paint()
 
-    def _set_focus(self, focus: bool) -> None:
-        self._focus = focus
+    def _set_flag(self, hover: Optional[bool] = None, focus: Optional[bool] = None) -> None:
+        if hover is not None:
+            self._hover = hover
+        if focus is not None:
+            self._focus = focus
         self._paint()
 
     def _paint(self) -> None:
-        n, sel = self._n, self._selected
-        ring = theme.ACCENT if sel else (theme.TEXT_2 if self._focus else theme.BORDER_STRONG)
-        rw = max(1.5, 2 * self.ui.scale)
+        ring = theme.TEXT_2 if (self._hover or self._focus) else None
+        self._photo_ref = led_image(self.ui, self._box, self._dot, self._color, self._glow, self._hollow, ring)
+        self.itemconfigure(self._img, image=self._photo_ref)
 
-        def build() -> Image:
-            img = Image(n, n)
-            c = n / 2.0
-            img.fill(sd_subtract(sd_circle(c, c, c), sd_circle(c, c, c - rw)), ring)
-            if sel:
-                img.fill(sd_circle(c, c, n * 0.19), theme.ACCENT)
-            return img
-
-        self.itemconfigure(self._img, image=self.ui.gfx_image(("radio", n, sel, ring), build))
-
-    def set_selected(self, selected: bool) -> None:
-        self._selected = selected
+    def set(self, color=None, glow: Optional[float] = None, hollow: Optional[bool] = None,
+            dot: Optional[float] = None) -> None:
+        if color is not None:
+            self._color = _hex(color)
+        if glow is not None:
+            self._glow = glow
+        if hollow is not None:
+            self._hollow = hollow
+        if dot is not None:
+            self._dot = dot
         self._paint()
 
     def set_bg(self, bg: str) -> None:
         self.configure(bg=bg)
 
 
-# --------------------------------------------------------------------------- DPI slider
+class CellBar(tk.Canvas):
+    """Battery level as a row of cells, lit up to the level."""
+
+    def __init__(self, parent: tk.Misc, ui: Ui, width: int, height: int = 8, cells: int = 20, gap: int = 3,
+                 bg: str = theme.SURFACE) -> None:
+        self.ui = ui
+        w, h = ui.px(width), ui.px(height)
+        super().__init__(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0)
+        g = ui.px(gap)
+        cw = (w - (cells - 1) * g) / cells
+        self._cells = [self.create_rectangle(round(i * (cw + g)), 0, round(i * (cw + g) + cw), h, width=0,
+                                             fill=theme.TRACK) for i in range(cells)]
+        self.lit = 0
+
+    def set(self, level: Optional[int], color: str) -> None:
+        n = len(self._cells)
+        self.lit = 0 if level is None else max(0, min(n, int(round(level * n / 100.0))))
+        for i, item in enumerate(self._cells):
+            self.itemconfigure(item, fill=color if i < self.lit else theme.TRACK)
+
+
+class Tile(tk.Canvas):
+    """Read-out panel: a small label, a big value and one line under it."""
+
+    def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = 76,
+                 bg: str = theme.BG, fill: str = theme.SURFACE) -> None:
+        self.ui = ui
+        w, h = ui.px(width), ui.px(height)
+        super().__init__(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0)
+        self.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, ui.px(6), fill, bg, theme.BORDER,
+                                                            max(1, ui.px(1))))
+        x = ui.px(12)
+        self._label = self.create_text(x, ui.px(15), anchor="w", text=label, font=ui.font("label"),
+                                       fill=theme.MUTED)
+        self._value = self.create_text(x, h / 2 + ui.px(1), anchor="w", text="--", font=ui.font("big"),
+                                       fill=theme.MUTED)
+        self._sub = self.create_text(x, h - ui.px(14), anchor="w", text="", font=ui.font("label"),
+                                     fill=theme.MUTED)
+
+    def set(self, value: str, sub: str = "", color: str = theme.TEXT, label: Optional[str] = None) -> None:
+        self.itemconfigure(self._value, text=value, fill=color)
+        self.itemconfigure(self._sub, text=sub)
+        if label is not None:
+            self.itemconfigure(self._label, text=label)
+
+    @property
+    def texts(self) -> Tuple[str, str, str]:
+        """(label, value, line under it), as shown."""
+        return (self.itemcget(self._label, "text"), self.itemcget(self._value, "text"),
+                self.itemcget(self._sub, "text"))
+
+
+# --------------------------------------------------------------------------- sliders
 
 class LogSlider(tk.Canvas):
-    """Horizontal slider on a logarithmic scale (fine control at low DPI, full range to the max)."""
+    """Horizontal slider on a logarithmic scale (fine control at low values, full range to the max)."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, vmin: int, vmax: int, step: int, value: int,
                  on_change: Callable[[int, bool], None], width: int, height: int = 20,
@@ -801,10 +806,10 @@ class LogSlider(tk.Canvas):
         self._enabled = True
         self._focus = False
         self._track_color = theme.TRACK
-        self._knob_d = ui.px(20)
+        self._knob_d = ui.px(16)
         self._x0 = self._knob_d / 2.0
         self._x1 = self._cw - self._knob_d / 2.0
-        th = max(2, ui.px(4))
+        th = max(2, ui.px(3))
         cy = self._ch / 2.0
         self._track = self.create_rectangle(self._x0, cy - th / 2, self._x1, cy + th / 2, width=0,
                                             fill=self._track_color)
@@ -924,15 +929,15 @@ class Slider(LogSlider):
 # --------------------------------------------------------------------------- numeric field
 
 class NumberField(tk.Canvas):
-    """Rounded inset entry for whole numbers (wheel / arrow keys step it)."""
+    """Inset entry for whole numbers (wheel / arrow keys step it)."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, variable: tk.StringVar, on_commit: Callable[[], None],
-                 on_step: Callable[[int], None], width: int = 64, height: int = 28,
+                 on_step: Callable[[int], None], width: int = 64, height: int = 26,
                  bg: str = theme.SURFACE, max_chars: int = 5) -> None:
         self.ui = ui
         self._cw, self._ch = ui.px(width), ui.px(height)
         super().__init__(parent, width=self._cw, height=self._ch, bg=bg, highlightthickness=0, bd=0)
-        self._border = theme.BORDER
+        self._border = theme.BORDER_STRONG
         self._focus = False
         self._fg = theme.TEXT
         self._img = self.create_image(0, 0, anchor="nw")
@@ -960,7 +965,7 @@ class NumberField(tk.Canvas):
 
     def _paint(self) -> None:
         border = theme.ACCENT if self._focus else self._border
-        img = self.ui.rrect(self._cw, self._ch, self.ui.px(6), theme.FIELD, None, border, max(1, self.ui.px(1)))
+        img = self.ui.rrect(self._cw, self._ch, self.ui.px(4), theme.FIELD, None, border, max(1, self.ui.px(1)))
         self.itemconfigure(self._img, image=img)
         self.entry.configure(fg=self._fg)
 
@@ -973,72 +978,28 @@ class NumberField(tk.Canvas):
 
 # --------------------------------------------------------------------------- read-outs
 
-class BatteryRing(tk.Canvas):
-    def __init__(self, parent: tk.Misc, ui: Ui, size: int = 96, bg: str = theme.SURFACE) -> None:
-        self.ui = ui
-        self._n = ui.px(size)
-        self._bgc = bg
-        super().__init__(parent, width=self._n, height=self._n, bg=bg, highlightthickness=0, bd=0)
-        self._img = self.create_image(0, 0, anchor="nw")
-        c = self._n / 2.0
-        self._pct = self.create_text(c, c - ui.px(4), text="--%", fill=theme.MUTED, font=ui.font("ring"))
-        self._lbl = self.create_text(c, c + ui.px(16), text="BATTERY", fill=theme.MUTED,
-                                     font=ui.font("ring_label"))
-        self.set_state(None, theme.MUTED, "--%", "BATTERY", theme.MUTED)
-
-    def set_state(self, level: Optional[int], color: str, text: str, label: str, text_color: str) -> None:
-        n = self._n
-        stroke = self.ui.px(8)
-        radius = n / 2.0 - stroke / 2.0 - self.ui.px(1)
-        frac = 0.0 if level is None else max(0, min(100, level)) / 100.0
-        img = self.ui.ring(n, radius, stroke, frac, color, "#262731", self._bgc)
-        self.itemconfigure(self._img, image=img)
-        self.itemconfigure(self._pct, text=text, fill=text_color)
-        self.itemconfigure(self._lbl, text=label)
-
-
-class StatTile(tk.Canvas):
-    def __init__(self, parent: tk.Misc, ui: Ui, value: str, caption: str, width: int = 104,
-                 height: int = 48, bg: str = theme.SURFACE) -> None:
-        self.ui = ui
-        w, h = ui.px(width), ui.px(height)
-        super().__init__(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0)
-        self.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, ui.px(8), theme.SURFACE_2))
-        x = ui.px(12)
-        self._value = self.create_text(x, ui.px(17), text=value, anchor="w", fill=theme.TEXT, font=ui.font("stat"))
-        self._caption = self.create_text(x, ui.px(35), text=caption, anchor="w", fill=theme.MUTED,
-                                         font=ui.font("tiny"))
-
-    def set(self, value: str, caption: str, color: str = theme.TEXT) -> None:
-        self.itemconfigure(self._value, text=value, fill=color)
-        self.itemconfigure(self._caption, text=caption)
-
-
 class StatusChip(tk.Canvas):
-    """Pill with a colored status dot (connection badge)."""
+    """Status LED and a short label in capitals (connection)."""
 
-    def __init__(self, parent: tk.Misc, ui: Ui, text: str, dot: str, bg: str = theme.BG) -> None:
+    def __init__(self, parent: tk.Misc, ui: Ui, text: str, dot: str, bg: str = theme.BG,
+                 font: str = "label", fg: str = theme.TEXT_2) -> None:
         self.ui = ui
-        self._ch = ui.px(28)
+        self._ch = ui.px(16)
+        self._font_key = font
         super().__init__(parent, width=ui.px(120), height=self._ch, bg=bg, highlightthickness=0, bd=0)
-        self._img = self.create_image(0, 0, anchor="nw")
-        self._dot = self.create_image(ui.px(12), self._ch / 2, anchor="w")
-        self._txt = self.create_text(ui.px(28), self._ch / 2, anchor="w", text=text, fill="#D6D7DE",
-                                     font=ui.font("chip"))
+        self._dot = self.create_image(ui.px(5), self._ch / 2, anchor="center")
+        self._txt = self.create_text(ui.px(15), self._ch / 2, anchor="w", text=text, fill=fg,
+                                     font=ui.font(font))
+        self._photo_ref: Optional[tk.PhotoImage] = None
         self.set(text, dot)
 
     def set(self, text: str, dot: str) -> None:
         ui = self.ui
-        w = ui.px(28) + ui.measure(text, "chip") + ui.px(12)
-        self.configure(width=w)
-        self.itemconfigure(self._img, image=ui.rrect(w, self._ch, self._ch / 2, theme.SURFACE, None, theme.BORDER,
-                                                     max(1, ui.px(1))))
-        d = ui.px(8)
-
-        def build() -> Image:
-            img = Image(d, d)
-            img.fill(sd_circle(d / 2, d / 2, d / 2), dot)
-            return img
-
-        self.itemconfigure(self._dot, image=ui.gfx_image(("chipdot", d, dot), build))
+        self.configure(width=ui.px(17) + ui.measure(text, self._font_key))
+        self._photo_ref = led_image(ui, 10, 6, dot, glow=0.6 if dot != theme.MUTED else 0.0)
+        self.itemconfigure(self._dot, image=self._photo_ref)
         self.itemconfigure(self._txt, text=text)
+
+    @property
+    def text(self) -> str:
+        return self.itemcget(self._txt, "text")

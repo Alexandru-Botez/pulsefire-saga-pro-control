@@ -1,0 +1,97 @@
+"""
+Settings page: start with Windows, the on-screen DPI indicator, the double-click filter, the
+diagnostics log and the version. Each switch is bound to the same variable as the tray panel's.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from typing import TYPE_CHECKING, Callable, Optional
+
+from . import theme
+from ..click_filter import REPRESS_MS
+from ..version import __version__
+from .performance_page import page_title
+from .widgets import Button, Card, Toggle, Ui, make_label
+
+if TYPE_CHECKING:
+    from ..app import SagaProApp
+
+ROW_PAD = 12
+
+
+class SettingsPage:
+    def __init__(self, parent: tk.Widget, ui: Ui, app: "SagaProApp", width: int, height: int) -> None:
+        self.ui = ui
+        self.app = app
+        px = ui.px
+        self.frame = tk.Frame(parent, bg=theme.BG, width=px(width), height=px(height))
+        self.frame.pack_propagate(False)
+        page_title(self.frame, ui, "Settings")
+
+        card = Card(self.frame, ui, width, padx=18, pady=4)
+        card.pack(pady=(px(10), 0))
+        self._inner = width - 36
+        body = card.body
+        self._first = True
+        self._row(body, "Start with Windows",
+                  "Start minimized in the tray when you sign in to Windows.",
+                  toggle=(app.startup_var, app._on_startup_checkbox))
+        self._row(body, "Show DPI changes on screen",
+                  "When the DPI stage changes (DPI button on the mouse, tray), show the new DPI for a moment "
+                  "at the bottom of the screen.",
+                  toggle=(app.dpi_overlay_var, app._on_dpi_overlay_switch))
+        self.filter_desc = self._row(
+            body, "Double-click filter",
+            f"For a worn switch that clicks twice when pressed once: a second click less than {REPRESS_MS:.0f} ms "
+            f"after the first, faster than any finger, is dropped. Works for every mouse on this PC.",
+            toggle=(app.click_filter_var, app._on_click_filter_switch))
+        self.filter_count = make_label(self.filter_desc.master, ui, "", "label", theme.TEXT_2, theme.SURFACE)
+        self.filter_count.pack(anchor="w", pady=(px(3), 0))
+        self._row(body, "Diagnostics log",
+                  "What the app did and any errors, in a text file: useful when something goes wrong.",
+                  button=("OPEN LOG", app.open_log))
+        about = self._row(body, "Pulsefire Saga Pro Control",
+                          f"Version {__version__} · lightweight NGENUITY replacement · no account, no telemetry.")
+        about.configure(fg=theme.MUTED)
+        self.refresh()
+
+    def _row(self, parent: tk.Widget, title: str, desc: str,
+             toggle: Optional[tuple] = None, button: Optional[tuple] = None) -> tk.Label:
+        ui, px = self.ui, self.ui.px
+        if not self._first:
+            tk.Frame(parent, bg=theme.HAIRLINE, height=max(1, px(1))).pack(fill="x")
+        self._first = False
+        row = tk.Frame(parent, bg=theme.SURFACE)
+        row.pack(fill="x", pady=px(ROW_PAD))
+        control_w = 0
+        if toggle is not None:
+            var, command = toggle
+            Toggle(row, ui, var, command, width=34, height=18).pack(side="right")
+            control_w = 34
+        elif button is not None:
+            text, command = button
+            Button(row, ui, text, command, variant="chip", width=96, height=28, radius=4,
+                   bg=theme.SURFACE).pack(side="right")
+            control_w = 96
+        holder = tk.Frame(row, bg=theme.SURFACE)
+        holder.pack(side="left", fill="x", expand=True)
+        lbl = make_label(holder, ui, title, "body", theme.TEXT, theme.SURFACE)
+        lbl.pack(anchor="w")
+        if toggle is not None:
+            var, command = toggle
+            lbl.configure(cursor="hand2")
+            lbl.bind("<Button-1>", lambda e, v=var, c=command: (v.set(not v.get()), c()))
+        desc_lbl = make_label(holder, ui, desc, "tiny", theme.MUTED, theme.SURFACE, justify="left", anchor="w",
+                              wraplength=px(self._inner - control_w - 40))
+        desc_lbl.pack(anchor="w", pady=(px(2), 0))
+        return desc_lbl
+
+    def refresh(self) -> None:
+        app = self.app
+        if app.settings.get("click_filter"):
+            self.filter_count.configure(text=f"DOUBLE CLICKS BLOCKED SINCE THE APP STARTED: {app._clicks_blocked}")
+            if not self.filter_count.winfo_manager():
+                self.filter_count.pack(anchor="w", pady=(self.ui.px(3), 0))
+        elif self.filter_count.winfo_manager():
+            self.filter_count.pack_forget()

@@ -69,6 +69,12 @@ def _hex(color) -> str:
     return color if isinstance(color, str) else rgb_to_hex(color)
 
 
+def _colorref(color: str) -> int:
+    """'#RRGGBB' as a Windows COLORREF (0x00BBGGRR)."""
+    r, g, b = int(color[1:3], 16), int(color[3:5], 16), int(color[5:7], 16)
+    return r | (g << 8) | (b << 16)
+
+
 def work_area_at_pointer(root: tk.Misc) -> Tuple[int, int, int, int]:
     """(left, top, right, bottom) of the work area of the monitor the pointer is on."""
     if sys.platform == "win32":
@@ -125,7 +131,7 @@ class DpiOverlay:
             user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE,
                                      style | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
             for attr, value in ((DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND),       # Windows 11
-                                (DWMWA_BORDER_COLOR, 0x00473B3A)):                    # BORDER_STRONG as BGR
+                                (DWMWA_BORDER_COLOR, _colorref(theme.BORDER_STRONG))):
                 v = ctypes.c_int(value)
                 dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), ctypes.sizeof(v))
             user32.ShowWindow(hwnd, SW_HIDE)
