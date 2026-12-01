@@ -8,6 +8,7 @@ from unittest import mock
 from saga_pro import app as A
 from saga_pro.battery_estimate import BatteryHistory
 from saga_pro.device.protocol import ChargeStatus
+from saga_pro.ui import motion
 from saga_pro.ui.dpi_scale import DpiScale
 from saga_pro.ui.widgets import Ui
 from tests import test_ui
@@ -52,6 +53,35 @@ class DpiScaleTests(unittest.TestCase):
         self.assertGreater(self.changes[-1][1], 3200)
         self.assertEqual(self.scale._dpi(self.scale.marker_x(3)), self.changes[-1][1])
         self.assertEqual(self.scale._active, 1)                      # still the active stage
+
+    def test_ticks_light_up_in_a_wave_for_changes_from_outside(self):
+        motion.set_animations(True)
+        self.addCleanup(motion.set_animations, None)
+        stages = list(self.stages)
+        stages[1] = (1600, "#0000FF", True)              # typed in the chip, or a quick-set button
+        self.scale.set_stages(stages, 1)
+        self.assertTrue(self.scale.waving)
+        pump(self.root, 0.8)
+        self.assertFalse(self.scale.waving)
+        self.scale.set_stages(stages, 2)                 # another stage becomes active
+        self.assertTrue(self.scale.waving)
+        pump(self.root, 0.8)
+        y = self.ui.px(44)                               # dragging the active marker: no wave
+        drag(self.scale, self.scale.marker_x(2), y, self.scale.marker_x(2) + self.ui.px(30))
+        dpi = self.changes[-1][1]
+        stages[2] = (dpi, "#FFFF00", True)
+        self.scale.set_stages(stages, 2)                 # the page draws the same value back
+        self.assertFalse(self.scale.waving)
+
+    def test_ticks_are_brightest_at_the_active_value(self):
+        self.scale._paint_ticks()
+        styles = self.scale._tick_style
+        act = round(self.scale._active_pos() * 120)
+        colors = [c for c, _h in styles]
+        self.assertEqual(colors[act], "#F2F2F5")
+        lum = lambda c: sum(int(c[i:i + 2], 16) for i in (1, 3, 5))
+        self.assertGreater(lum(colors[act - 1]), lum(colors[act - 10]))   # fades out to the left
+        self.assertGreater(styles[act + 1][1], styles[act + 5][1])        # taller right at the value
 
     def test_a_press_away_from_the_markers_does_nothing(self):
         x = (self.scale.marker_x(1) + self.scale.marker_x(2)) / 2
@@ -101,26 +131,37 @@ class WindowPagesTests(unittest.TestCase):
 
     def test_sidebar_shows_the_mouse(self):
         app = self.start(FakeMouse())
-        self.assertEqual(app.sidebar.conn_chip.text, "WIRED USB-C")
+        self.assertEqual(app.sidebar.conn_chip.text, "USB-C · wired")
         self.assertEqual(app.sidebar.batt_tile.value, "76%")
         self.assertEqual(app.sidebar.dpi_tile.value, "800")
-        self.assertEqual(app.sidebar.dpi_tile.sub, "STAGE 2")
+        self.assertIn(app.sidebar.dpi_tile.sub, ("Stage 2 of 5", "Stage 2"))
+        self.assertEqual([i.itemcget(i._text, "text") for i in app.sidebar.items],
+                         ["Performance", "Lighting", "Battery", "Settings"])
+
+    def test_connection_names(self):
+        from saga_pro.ui.sidebar import short_connection
+        self.assertEqual(short_connection("Wired USB-C"), "USB-C · wired")
+        self.assertEqual(short_connection("2.4 GHz Wireless"), "2.4 GHz · connected")
+        self.assertEqual(short_connection("2.4 GHz Wireless (Asleep)"), "2.4 GHz · asleep")
+        self.assertEqual(short_connection("Not Connected"), "Not connected")
+        self.assertEqual(short_connection("Searching..."), "Searching")
 
     def test_sidebar_battery_arrow_and_time(self):
         app = self.start(FakeMouse())
         tile = app.sidebar.batt_tile
-        self.assertEqual((tile.arrow, tile.sub), ("▼", "~68 H LEFT"))          # rated, no history yet
+        self.assertEqual((tile.arrow, tile.sub), ("▼", "~68 h left"))          # rated, no history yet
         show = test_ui.AppTests.show_battery
         show(self, app, 40, ChargeStatus.CHARGING)
-        self.assertEqual((tile.value, tile.arrow, tile.sub), ("40%", "▲", "CHARGING"))   # just plugged in
+        self.assertEqual((tile.value, tile.arrow, tile.sub), ("40%", "▲", "Charging"))   # just plugged in
         now = time.time()
         with app.battery_history._lock:
             app.battery_history._entries = [[now - (20 - k) * 60, 20 + k, "c", 1] for k in range(21)]
         show(self, app, 40, ChargeStatus.CHARGING)
         self.assertEqual(tile.arrow, "▲")
-        self.assertTrue(tile.sub.startswith("FULL IN ~") or tile.sub.startswith("~"), tile.sub)
+        self.assertTrue(tile.sub.startswith("Full in ~") or tile.sub.startswith("~"), tile.sub)
         show(self, app, 100, ChargeStatus.FULLY_CHARGED)
-        self.assertEqual((tile.arrow, tile.sub), ("", "CHARGED"))           # "FULLY CHARGED" does not fit
+        self.assertEqual(tile.arrow, "")
+        self.assertIn(tile.sub, ("Fully charged", "Charged"))              # the longest that fits
         with app.state_lock:
             app.asleep = True
         app._sync_ui_from_state(silent=True)
@@ -131,9 +172,9 @@ class WindowPagesTests(unittest.TestCase):
         from saga_pro.ui.sidebar import battery_times
         app = self.start(FakeMouse())
         tile = app.sidebar.batt_tile
-        cases = [(ChargeStatus.NOT_CHARGING, Estimate("left", 85 * 3600, "use"), ("~3.5 D LEFT", "~3.5 D")),
-                 (ChargeStatus.CHARGING, Estimate("to_full", 25 * 60, "use"), ("FULL IN ~25 MIN", "~25 MIN")),
-                 (ChargeStatus.CHARGER_ERROR, None, ("CHARGER ERROR",))]
+        cases = [(ChargeStatus.NOT_CHARGING, Estimate("left", 85 * 3600, "use"), ("~3.5 d left", "~3.5 d")),
+                 (ChargeStatus.CHARGING, Estimate("to_full", 25 * 60, "use"), ("Full in ~25 min", "~25 min")),
+                 (ChargeStatus.CHARGER_ERROR, None, ("Charger error",))]
         for charge, est, options in cases:
             self.assertEqual(battery_times(charge, est), options)
             tile.set("50%", sub=options)
@@ -144,12 +185,12 @@ class WindowPagesTests(unittest.TestCase):
         app = self.start(FakeMouse())
         page = app.performance_page
         page.flush()
-        self.assertEqual(page.hero_dpi.cget("text"), "800")
+        self.assertEqual(page.hero_dpi.text, "800")
         page._on_scale(1, 1200, True)                                # as a drag of stage 2's marker
         page.flush()
         self.assertEqual(app.stage_rows[1].dpi, 1200)
         self.assertEqual(app.stage_rows[1].dpi_text.get(), "1200")
-        self.assertEqual(page.hero_dpi.cget("text"), "1,200")
+        self.assertEqual(page.hero_dpi.text, "1,200")
         pump(app.root)
         self.assertTrue(app.apply_live_btn.enabled)
         app.stage_rows[3].set_dpi(4000)                              # typed in the chip
@@ -158,14 +199,57 @@ class WindowPagesTests(unittest.TestCase):
         app.stage_rows[3]._pick_active()                             # a click on the chip
         page.flush()
         self.assertEqual(app.active_stage_var.get(), 3)
-        self.assertEqual(page.hero_stage.cget("text"), "DPI · STAGE 4")
+        self.assertEqual(page.hero_stage.cget("text"), "DPI · Stage 4 of 5")
+
+    def test_stage_menu_and_its_shortcuts(self):
+        app = self.start(FakeMouse())
+        chip = app.stage_rows[2]
+        self.assertEqual([label for _g, label, _k, _c, _d in chip.menu_items()],
+                         ["Make active", "Change color…", "Copy DPI", "Turn this stage off"])
+        chip.copy_dpi()
+        self.assertEqual(app.root.clipboard_get(), "1600")
+        self.assertIn("Copied 1600 DPI", app.status_text.cget("text"))
+        chip.toggle_enabled()                                        # Del
+        self.assertFalse(chip.enabled_var.get())
+        self.assertEqual(chip.menu_items()[-1][1], "Turn this stage on")
+        chip.toggle_enabled()
+        chip._pick_active()                                          # Enter
+        self.assertEqual(app.active_stage_var.get(), 2)
+        app.show_window(refresh=False)
+        pump(app.root, 0.1)
+        chip.open_menu()                                             # Shift+F10 / Menu key
+        self.assertTrue(chip.menu.is_open)
+        chip.menu.close()
+        self.assertFalse(chip.menu.is_open)
+        app.hide_window()
+
+    def test_save_to_mouse_says_saved(self):
+        app = self.start(FakeMouse())
+        app.stage_rows[0].set_dpi(450)
+        pump(app.root)
+        self.assertTrue(app.save_btn.enabled)
+        app.save_btn._on_key()                                       # Space or Enter on the button
+        self.wait_idle(app)
+        self.assertEqual(self.mouse.writes.count(("dpi", True)), 1)
+        self.assertEqual(app.save_btn.flash_text, "Saved")            # the button says so for a moment
+        self.assertEqual(app.save_btn.text, "Save to mouse")
+        self.assertFalse(app.save_btn.enabled)
+
+    def test_ambient_clock_sleeps_with_the_window(self):
+        app = self.start(FakeMouse())
+        self.assertFalse(app.ambient.running)
+        app.show_window(refresh=False)
+        pump(app.root, 0.3)
+        self.assertTrue(app.ambient.running)
+        app.hide_window()
+        self.assertFalse(app.ambient.running)
 
     def test_polling_interval(self):
         app = self.start(FakeMouse())
         page = app.performance_page
-        self.assertEqual(page.interval_label.cget("text"), "EVERY 1 MS")
+        self.assertEqual(page.interval_label.cget("text"), "1 report every 1 ms")
         page.polling_seg._select(5)                                  # 4000 Hz
-        self.assertEqual(page.interval_label.cget("text"), "EVERY 0.25 MS")
+        self.assertEqual(page.interval_label.cget("text"), "1 report every 0.25 ms")
         pump(app.root)
         self.assertTrue(app.apply_live_btn.enabled)
 
@@ -180,15 +264,15 @@ class WindowPagesTests(unittest.TestCase):
             hist._entries += [[t + 51 * 60, 100, "f", 1], [t + 2 * 3600, 100, "d", 1], [now - 600, 76, "d", 1]]
         app.select_page(A.PAGE_BATTERY)
         page = app.battery_page
-        self.assertEqual(page.state_label.cget("text"), "▼ DISCHARGING")
+        self.assertEqual(page.state_label.cget("text"), "▼ Discharging")
         self.assertEqual(page.drain_tile.texts[1], "22 %/d")          # 63 % in 69 h
         self.assertEqual(page.chart.bars, 4 * 3)                     # since the history starts, 3 days ago
         self.assertEqual(len(page.charge_rows), 1)
         date, charge, took, lasted = page.charge_rows[0]
-        self.assertEqual((charge, took), ("50% → 100%", "50 MIN"))
-        self.assertTrue(lasted.endswith("SO FAR"))
+        self.assertEqual((charge, took), ("50% → 100%", "50 min"))
+        self.assertTrue(lasted.endswith("so far"))
         page.range_seg._select(0)                                    # 7 days
-        self.assertEqual(page.chart_title.cget("text"), "LEVEL · LAST 7 DAYS")
+        self.assertEqual(page.chart_title.cget("text"), "Level · last 7 days")
 
     def test_settings_page_shows_the_filter_count(self):
         app = self.start(FakeMouse())
@@ -242,7 +326,7 @@ class TrayPanelTests(unittest.TestCase):
         self.assertEqual(panel.cells.lit, 15)
         self.assertEqual([c.text for c in panel.stages], ["400", "800", "1600", "3200", "6400"])
         self.assertEqual(panel.poll_var.get(), 1000)
-        self.assertEqual(panel.filter_hint.cget("text"), "OFF")
+        self.assertEqual(panel.filter_hint.cget("text"), "Off")
         panel.hide()
 
     def test_stage_and_polling_are_written_and_saved(self):
@@ -267,7 +351,7 @@ class TrayPanelTests(unittest.TestCase):
         self.assertIn(("off", A.SAVED_SLOT), self.mouse.writes)
         self.assertFalse(app.light_cfg.enabled)
         self.assertFalse(app.lighting_page.enabled_var.get())
-        self.assertEqual(panel.lights_hint.cget("text"), "OFF")
+        self.assertEqual(panel.lights_hint.cget("text"), "Off")
         panel.hide()
 
     def test_closes_on_escape_and_a_click_on_the_icon_does_not_reopen_it(self):

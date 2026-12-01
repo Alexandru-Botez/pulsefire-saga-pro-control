@@ -20,7 +20,7 @@ from ..device.protocol import DPI_MAX, DPI_MIN, SUPPORTED_POLLING_RATES, ChargeS
 from .dpi_overlay import work_area_at_pointer
 from .gfx import rgb_to_hex
 from .widgets import Button, CellBar, Segmented, StatusChip, Toggle, Tooltip, Ui, cancel_after, led_image, make_label
-from .sidebar import short_connection
+from .sidebar import connection_glyph, short_connection
 
 if TYPE_CHECKING:
     from ..app import SagaProApp
@@ -195,7 +195,7 @@ class TrayPanel:
         names = tk.Frame(head, bg=theme.SURFACE)
         names.pack(side="left", padx=(px(10), 0))
         make_label(names, ui, "Pulsefire Saga Pro", "title", theme.TEXT, theme.SURFACE).pack(anchor="w")
-        self.conn_chip = StatusChip(names, ui, "CONNECTING", theme.MUTED, bg=theme.SURFACE)
+        self.conn_chip = StatusChip(names, ui, "Connecting", theme.MUTED, bg=theme.SURFACE, glyph=icons.signal_glyph)
         self.conn_chip.pack(anchor="w", pady=(px(2), 0))
         self.open_btn = Button(head, ui, "", self._open_window, variant="icon", width=30, height=30,
                                bg=theme.SURFACE, icon=icons.open_glyph)
@@ -222,8 +222,8 @@ class TrayPanel:
         # DPI stage
         hdr = tk.Frame(body, bg=theme.SURFACE)
         hdr.pack(fill="x", pady=(px(14), px(8)))
-        make_label(hdr, ui, "DPI STAGE", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        make_label(hdr, ui, "CLICK TO SWITCH", "label", theme.MUTED, theme.SURFACE).pack(side="right")
+        make_label(hdr, ui, "DPI stage", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(hdr, ui, "Click to switch", "label", theme.MUTED, theme.SURFACE).pack(side="right")
         chips = tk.Frame(body, bg=theme.SURFACE)
         chips.pack(fill="x")
         sw = (INNER - 4 * STAGE_GAP) // 5
@@ -235,7 +235,7 @@ class TrayPanel:
         self.ruler.pack(pady=(px(8), 0))
 
         # Polling rate
-        make_label(body, ui, "POLLING RATE · HZ", "label", theme.MUTED, theme.SURFACE).pack(anchor="w",
+        make_label(body, ui, "Polling rate · Hz", "label", theme.MUTED, theme.SURFACE).pack(anchor="w",
                                                                                          pady=(px(14), px(8)))
         self.poll_seg = Segmented(body, ui, [(r, _rate_label(r)) for r in SUPPORTED_POLLING_RATES], self.poll_var,
                                   self._pick_polling, width=INNER, height=30)
@@ -249,7 +249,7 @@ class TrayPanel:
         self._switch(switches, "Show DPI on screen", app.dpi_overlay_var, app._on_dpi_overlay_switch)
         self.lights_hint = self._switch(switches, "Lights", self.lights_var, self._on_lights)
         self._switch(switches, "Start with Windows", app.startup_var, app._on_startup_checkbox)
-        make_label(body, ui, "DPI AND POLLING CHANGES ARE SAVED TO THE MOUSE", "label", theme.MUTED,
+        make_label(body, ui, "DPI and polling changes are saved to the mouse", "label", theme.MUTED,
                    theme.SURFACE).pack(anchor="w", pady=(px(10), 0))
 
         top.update_idletasks()
@@ -303,7 +303,7 @@ class TrayPanel:
             bat, table = app.battery, app.dpi_table
             conn, asleep, connected = app.conn_label, app.asleep, app.connected
         dot = theme.SUCCESS if (connected and not asleep) else (theme.WARNING if asleep else theme.MUTED)
-        self.conn_chip.set(short_connection(conn), dot)
+        self.conn_chip.set(short_connection(conn), dot, connection_glyph(conn))
 
         if bat is not None and connected and not asleep:
             charging = bat.charge == ChargeStatus.CHARGING
@@ -311,20 +311,20 @@ class TrayPanel:
             self.level_label.configure(text=f"{bat.level}%", fg=color)
             est = app.battery_history.estimate(bat.level, bat.charge, table.polling_rate if table else None)
             if est is None:
-                line = bat.charge.label.upper()
+                line = bat.charge.label
             elif est.kind == "full":
-                line = "FULLY CHARGED"
+                line = "Fully charged"
             elif est.kind == "to_full":
-                line = f"FULL IN {est.short().upper()}" if est.seconds is not None else "CHARGING"
+                line = f"Full in {est.short()}" if est.seconds is not None else "Charging"
             else:
-                line = f"{est.short().upper()} LEFT" if est.seconds is not None else "ESTIMATING..."
+                line = f"{est.short()} left" if est.seconds is not None else "Estimating..."
             self.estimate_label.configure(text=line)
             self.detail_label.configure(text=f"{bat.voltage_mv / 1000:.2f} V · {bat.temperature_c} °C")
             self.cells.set(bat.level, color)
         else:
             self.level_label.configure(text="zZ" if asleep else "--", fg=theme.WARNING if asleep else theme.MUTED)
-            self.estimate_label.configure(text="ASLEEP" if asleep else "NOT CONNECTED")
-            self.detail_label.configure(text="MOVE THE MOUSE TO WAKE IT" if asleep else "PLUG IN THE CABLE OR DONGLE")
+            self.estimate_label.configure(text="Asleep" if asleep else "Not connected")
+            self.detail_label.configure(text="Move the mouse to wake it" if asleep else "Plug in the cable or dongle")
             self.cells.set(None, theme.MUTED)
 
         if table is not None and connected:
@@ -340,11 +340,11 @@ class TrayPanel:
             self._draw_ruler(None, None, theme.MUTED)
 
         n = app._clicks_blocked
-        self.filter_hint.configure(text=(f"ON · {n} BLOCKED" if n else "ON") if app.settings.get("click_filter")
-                                   else "OFF")
+        self.filter_hint.configure(text=(f"On · {n} blocked" if n else "On") if app.settings.get("click_filter")
+                                   else "Off")
         cfg = app.light_cfg
         self.lights_var.set(cfg.enabled)
-        self.lights_hint.configure(text=f"{cfg.active.name.upper()} · {cfg.brightness}%" if cfg.enabled else "OFF")
+        self.lights_hint.configure(text=f"{cfg.active.name} · {cfg.brightness}%" if cfg.enabled else "Off")
 
     def _draw_ruler(self, stage: Optional[int], dpi: Optional[int], color: str) -> None:
         c, ui, px = self.ruler, self.ui, self.ui.px
@@ -355,7 +355,7 @@ class TrayPanel:
         self._refs = [bg, led]
         c.create_image(0, 0, image=bg, anchor="nw")
         c.create_image(px(18), h / 2, image=led)
-        c.create_text(px(32), h / 2, anchor="w", text=f"STAGE {stage + 1}" if stage is not None else "STAGE -",
+        c.create_text(px(32), h / 2, anchor="w", text=f"Stage {stage + 1}" if stage is not None else "Stage -",
                       font=ui.font("label"), fill=theme.TEXT_2)
         c.create_text(w - px(12), h / 2, anchor="e", text=f"{dpi:,}" if dpi else "--", font=ui.font("mono"),
                       fill=theme.TEXT)

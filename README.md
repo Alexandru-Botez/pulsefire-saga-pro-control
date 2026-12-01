@@ -35,7 +35,7 @@ To start minimized in the tray when Windows boots, switch on **Start with Window
 
 ### The window
 The sidebar on the left shows the mouse, its connection, the battery (▼ on battery, ▲ while charging, with the time left or to full) and the current DPI and stage, and switches between the pages (also with `Ctrl+1` to `Ctrl+4`):
-- **Performance**: the DPI stages and the polling rate. Drag a stage's marker along the DPI scale (or click it and use the arrow keys: `←` `→` 50 DPI, `PgUp` `PgDn` 500), or type the value in its box; click a stage to make it the active one, and its switch turns it on or off. **Apply live** tries the changes, **Save to mouse** keeps them in the mouse's memory.
+- **Performance**: the DPI stages and the polling rate. Drag a stage's marker along the DPI scale (or click it and use the arrow keys: `←` `→` 50 DPI, `PgUp` `PgDn` 500), or type the value in its box; click a stage to make it the active one, and its switch turns it on or off. Right-click a stage (or `Shift+F10` on it) for its menu: make it active (`Enter`), change its color (`C`), copy its DPI (`Ctrl+C`), turn it off or on (`Del`). **Apply now** tries the changes, **Save to mouse** keeps them in the mouse's memory.
 - **Lighting**: effects, colors, brightness and presets, previewed live on the mouse.
 - **Battery**: the level now, time left (or to full while charging), average drain per day, the last full charge, a chart of the level over 7, 14 or 30 days, the last charges, and the battery notifications.
 - **Settings**: start with Windows, on-screen DPI, the double-click filter and the diagnostics log.
@@ -61,6 +61,9 @@ Click **Open log** on the Settings page (or right-click the tray icon -> **Open 
 
 Some problems are also fixed on the spot, and written to the log: a window that comes up smaller than its content gets its size back, a stuck read of the mouse is restarted, and a battery reading that could not be saved is saved with the next one.
 
+### Animations
+The large DPI rolls to a new value, the DPI scale lights up to the active stage, the polling rate's selection slides, **Save to mouse** shows **✓ Saved** once done, and the active stage's LED breathes. They are short, run only while the window is shown, and follow Windows' *Animation effects* setting (Settings > Accessibility > Visual effects): switched off there, the app jumps straight to the end.
+
 ## Project Layout
 | Path | Purpose |
 | --- | --- |
@@ -76,11 +79,14 @@ Some problems are also fixed on the spot, and written to the log: a window that 
 | `saga_pro/shortcut.py` | Shortcuts with the app icon (app folder and Start menu) |
 | `saga_pro/version.py` | App version number |
 | `saga_pro/device/` | Talking to the mouse: Windows HID driver (`hid_win32.py`) and Saga Pro protocol (`protocol.py`) |
-| `saga_pro/ui/` | The look: sidebar and the four pages, DPI scale, tray panel, widgets, theme, color picker, tray icon, on-screen DPI, icons and the pure-Python rasterizer (`gfx.py`) |
+| `saga_pro/ui/` | The look: sidebar and the four pages, DPI scale, tray panel, widgets, theme, color picker, tray icon, on-screen DPI, line icons, animations (`motion.py`) and the pure-Python rasterizer (`gfx.py`) |
 | `assets/` | App icon and the mouse pictures (one per display scale) |
 | `tests/` | Unit and performance tests (no mouse needed) |
 | `tools/` | Icon generator, release-notes check, live check against a connected mouse |
 | `.github/workflows/` | GitHub Actions: tests on every push, release on every version tag |
+
+## Design credits
+The animations and the line icons take cues from examples collected in [ui-catalogue](https://github.com/Danil0v3s/ui-catalogue): the rolling counter (Noman), the ruler that lights up (Peter Piekarczyk, Drawsgood), the springy segmented control (xavier), the morphing button text (lochie), micro-animations (Ali Grids), animated line icons (rauno, Shiv) and the context menu with shortcuts (Sebastiano Guerriero). Everything here is redrawn from scratch for Tk.
 
 ## Development
 Run the tests from the repository root (no mouse needed; a few windows flash up briefly):

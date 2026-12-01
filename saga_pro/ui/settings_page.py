@@ -50,7 +50,7 @@ class SettingsPage:
         self.filter_count.pack(anchor="w", pady=(px(3), 0))
         self._row(body, "Diagnostics log",
                   "What the app did and any errors, in a text file: useful when something goes wrong.",
-                  button=("OPEN LOG", app.open_log))
+                  button=("Open log", app.open_log))
         about = self._row(body, "Pulsefire Saga Pro Control",
                           f"Version {__version__} · lightweight NGENUITY replacement · no account, no telemetry.")
         about.configure(fg=theme.MUTED)
@@ -90,7 +90,7 @@ class SettingsPage:
     def refresh(self) -> None:
         app = self.app
         if app.settings.get("click_filter"):
-            self.filter_count.configure(text=f"DOUBLE CLICKS BLOCKED SINCE THE APP STARTED: {app._clicks_blocked}")
+            self.filter_count.configure(text=f"Double clicks blocked since the app started: {app._clicks_blocked}")
             if not self.filter_count.winfo_manager():
                 self.filter_count.pack(anchor="w", pady=(self.ui.px(3), 0))
         elif self.filter_count.winfo_manager():

@@ -1,7 +1,7 @@
 """
 Performance page: the active DPI in large, one DPI scale for the five stages (drag a marker),
-a chip per stage (LED color, DPI, on/off) and the polling rate. Apply live / Save to mouse sit
-in the page's title row.
+a chip per stage (LED color, DPI, on/off; right-click or the Menu key for more) and the polling
+rate. Apply now / Save to mouse sit in the page's title row.
 
 The page only draws; SagaProApp (the controller) owns the logic: set_active_stage,
 on_stage_enable_changed, dpi_ui_changed, apply_settings_async...
@@ -12,12 +12,13 @@ from __future__ import annotations
 import tkinter as tk
 from typing import TYPE_CHECKING, List, Tuple
 
-from . import icons, theme
+from . import icons, motion, theme
 from ..device.protocol import DPI_STEP, MAX_STAGES, SUPPORTED_POLLING_RATES, DpiStage, clamp_dpi
 from .color_picker import open_color_popover
 from .dpi_scale import DpiScale
 from .gfx import hex_to_rgb, rgb_to_hex
-from .widgets import Button, Card, Led, NumberField, Segmented, Toggle, Tooltip, Ui, cancel_after, make_label
+from .widgets import (Button, Card, ContextMenu, Led, NumberField, RollingNumber, Segmented, Toggle, Tooltip, Ui,
+                      cancel_after, icon_label, make_label)
 
 if TYPE_CHECKING:
     from ..app import SagaProApp
@@ -58,16 +59,18 @@ class StageChip:
         self.color: Tuple[int, int, int] = DEFAULT_COLORS[index]
         self.active = False
         self._hover = False
+        self._focus = False
         self._bg_ref = None
+        self.menu = None
 
         px = ui.px
         self.w, self.h = px(width), px(CHIP_H)
         cv = self.canvas = tk.Canvas(parent, width=self.w, height=self.h, bg=theme.BG, highlightthickness=0,
-                                     bd=0, cursor="hand2")
+                                     bd=0, cursor="hand2", takefocus=1)
         self._bg = cv.create_image(0, 0, anchor="nw")
         self.dot = Led(cv, ui, self.hex_color, self._pick_color, box=20, dot=10, glow=0.5, bg=theme.SURFACE)
         cv.create_window(px(9), px(19), window=self.dot, anchor="w")
-        self.label = cv.create_text(px(33), px(19), anchor="w", text=f"STAGE {index + 1}",
+        self.label = cv.create_text(px(33), px(19), anchor="w", text=f"Stage {index + 1}",
                                     font=ui.font("label"), fill=theme.MUTED)
         self.tag = cv.create_text(self.w - px(10), px(19), anchor="e", text="", font=ui.font("label"),
                                   fill=theme.TEXT_2)
@@ -79,9 +82,23 @@ class StageChip:
         Tooltip(self.dot, ui, lambda: f"Stage {self.index + 1} LED color · click to change")
         Tooltip(self.switch, ui, lambda: "Stage on: the DPI button on the mouse goes through it. "
                                          "Off: skipped.")
-        cv.bind("<Button-1>", lambda e: self._pick_active())
+        cv.bind("<Button-1>", lambda e: (cv.focus_set(), self._pick_active()))
         cv.bind("<Enter>", lambda e: self._set_hover(True))
         cv.bind("<Leave>", lambda e: self._set_hover(False))
+        cv.bind("<FocusIn>", lambda e: self._set_focus(True))
+        cv.bind("<FocusOut>", lambda e: self._set_focus(False))
+        # The stage's menu and its shortcuts (shown in the menu)
+        cv.bind("<Button-3>", lambda e: self.open_menu(e.x_root, e.y_root))
+        for seq in ("<Shift-F10>", "<App>"):
+            try:
+                cv.bind(seq, lambda e: self.open_menu())
+            except tk.TclError:             # no Menu key on this platform
+                pass
+        for seq in ("<Return>", "<KP_Enter>"):
+            cv.bind(seq, lambda e: self._pick_active())
+        cv.bind("<KeyPress-c>", lambda e: self._pick_color())
+        cv.bind("<Control-c>", lambda e: (self.copy_dpi(), "break")[1])
+        cv.bind("<Delete>", lambda e: self.toggle_enabled())
         self._refresh_visuals()
 
     @property
@@ -98,6 +115,40 @@ class StageChip:
             self._hover = hover
             self._paint_bg()
 
+    def _set_focus(self, focus: bool) -> None:
+        if focus != self._focus:
+            self._focus = focus
+            self._paint_bg()
+
+    def copy_dpi(self) -> None:
+        cv = self.canvas
+        cv.clipboard_clear()
+        cv.clipboard_append(str(self.dpi))
+        self.app._set_status(f"Copied {self.dpi} DPI (stage {self.index + 1})", kind="ok")
+
+    def toggle_enabled(self) -> None:
+        self.enabled_var.set(not self.enabled_var.get())
+        self._on_enable_toggle()
+
+    def menu_items(self):
+        """(glyph, label, shortcut, command, danger) for the stage's menu."""
+        on = bool(self.enabled_var.get())
+        return [(icons.target_line_glyph, "Make active", "Enter", self._pick_active, False),
+                (icons.drop_glyph, "Change color…", "C", self._pick_color, False),
+                (icons.copy_glyph, "Copy DPI", "Ctrl+C", self.copy_dpi, False),
+                (icons.power_glyph, "Turn this stage off" if on else "Turn this stage on", "Del",
+                 self.toggle_enabled, on)]
+
+    def open_menu(self, x_root=None, y_root=None) -> str:
+        cv = self.canvas
+        if x_root is None:
+            x_root, y_root = cv.winfo_rootx() + self.ui.px(8), cv.winfo_rooty() + self.h - self.ui.px(6)
+        cv.focus_set()
+        self.menu = ContextMenu(cv, self.ui, f"Stage {self.index + 1} · {self.dpi:,} DPI", self.menu_items(),
+                                on_close=lambda: cv.focus_set() if cv.winfo_exists() else None)
+        self.menu.open(x_root, y_root)
+        return "break"
+
     def _pick_color(self) -> None:
         d = self.dot
         rx, ry = d.winfo_rootx(), d.winfo_rooty()
@@ -108,7 +159,7 @@ class StageChip:
 
         open_color_popover(self.canvas, self.ui, self.hex_color, on_change,
                            (rx, ry, rx + d.winfo_width(), ry + d.winfo_height()),
-                           title=f"STAGE {self.index + 1} COLOR", recents=self.app.light_cfg.recent_colors,
+                           title=f"Stage {self.index + 1} color", recents=self.app.light_cfg.recent_colors,
                            on_close=lambda _c, _keep: self.app.on_recent_colors_changed())
 
     def _on_field_commit(self) -> None:
@@ -145,12 +196,13 @@ class StageChip:
     def _paint_bg(self) -> None:
         ui = self.ui
         bw = max(1, ui.px(1))
-        if self.active:
+        if self.active and not self._focus:
             # The stage's own color around the active chip: any color can come in, so volatile.
             img = ui.rrect(self.w, self.h, ui.px(6), theme.SURFACE_2, theme.BG, self.hex_color, bw, volatile=True)
         else:
-            img = ui.rrect(self.w, self.h, ui.px(6), theme.SURFACE, theme.BG,
-                           theme.BORDER_STRONG if self._hover else theme.BORDER, bw)
+            border = theme.TEXT_2 if self._focus else (theme.BORDER_STRONG if self._hover else theme.BORDER)
+            img = ui.rrect(self.w, self.h, ui.px(6), theme.SURFACE_2 if self.active else theme.SURFACE, theme.BG,
+                           border, bw)
         self._bg_ref = img
         self.canvas.itemconfigure(self._bg, image=img)
 
@@ -160,7 +212,7 @@ class StageChip:
         self._paint_bg()
         cv = self.canvas
         cv.itemconfigure(self.label, fill=theme.TEXT if self.active else (theme.MUTED if enabled else theme.DISABLED))
-        cv.itemconfigure(self.tag, text="ACTIVE" if self.active else "")
+        cv.itemconfigure(self.tag, text="Active" if self.active else "")
         self.dot.set_bg(bg)
         self.dot.set(self.hex_color if enabled else theme.DISABLED, glow=(1.0 if self.active else 0.5) if enabled else 0,
                      hollow=not enabled)
@@ -194,14 +246,16 @@ class PerformancePage:
         self._stage_job = None
         self.chips: List[StageChip] = []
         self._ready = False
+        self._breath = -1.0
 
-        # Title row: page name, Apply live / Save to mouse
+        # Title row: page name, Apply now / Save to mouse
         _row, right = page_title(self.frame, ui, "Performance")
-        self.save_btn = Button(right, ui, "SAVE TO MOUSE", lambda: app.apply_settings_async(save_onboard=True),
-                               variant="primary", width=170, height=32, icon=icons.chip_glyph)
+        self.save_btn = Button(right, ui, "Save to mouse", lambda: app.apply_settings_async(save_onboard=True),
+                               variant="primary", width=160, height=32, icon=icons.chip_line_glyph)
         self.save_btn.pack(side="right")
-        self.apply_btn = Button(right, ui, "APPLY LIVE", lambda: app.apply_settings_async(save_onboard=False),
-                                variant="secondary", width=112, height=32)
+        self.apply_btn = Button(right, ui, "Apply now", lambda: app.apply_settings_async(save_onboard=False),
+                                variant="secondary", width=116, height=32, icon=icons.bolt_glyph, icon_size=14,
+                                icon_gap=7)
         self.apply_btn.pack(side="right", padx=(0, px(8)))
         Tooltip(self.apply_btn, ui, lambda: app._tips["dpi_apply"])
         Tooltip(self.save_btn, ui, lambda: app._tips["dpi_save"])
@@ -210,7 +264,7 @@ class PerformancePage:
         hero = tk.Frame(self.frame, bg=theme.BG, height=px(60))
         hero.pack(fill="x", pady=(px(10), 0))
         hero.pack_propagate(False)
-        self.hero_dpi = make_label(hero, ui, "--", "hero", theme.TEXT, theme.BG)
+        self.hero_dpi = RollingNumber(hero, ui, "--", "hero", theme.TEXT, theme.BG)
         self.hero_dpi.pack(side="left", anchor="s")
         info = tk.Frame(hero, bg=theme.BG)
         info.pack(side="left", anchor="s", padx=(px(14), 0), pady=(0, px(8)))
@@ -218,15 +272,15 @@ class PerformancePage:
         line1.pack(anchor="w")
         self.hero_led = Led(line1, ui, theme.MUTED, box=14, dot=8, glow=1.0, bg=theme.BG)
         self.hero_led.pack(side="left")
-        self.hero_stage = make_label(line1, ui, "DPI", "mono", theme.TEXT_2, theme.BG)
-        self.hero_stage.pack(side="left", padx=(px(4), 0))
-        make_label(info, ui, "DRAG A MARKER ON THE SCALE", "label", theme.MUTED, theme.BG).pack(anchor="w",
-                                                                                                   pady=(px(3), 0))
+        self.hero_stage = make_label(line1, ui, "DPI", "body", theme.TEXT_2, theme.BG)
+        self.hero_stage.pack(side="left", padx=(px(5), 0))
+        make_label(info, ui, "Drag a marker to change its DPI", "label", theme.MUTED, theme.BG).pack(
+            anchor="w", pady=(px(3), 0))
         tools = tk.Frame(hero, bg=theme.BG)
         tools.pack(side="right", anchor="s", pady=(0, px(4)))
         quick = tk.Frame(tools, bg=theme.BG)
         quick.pack(anchor="e")
-        make_label(quick, ui, "QUICK SET", "label", theme.MUTED, theme.BG).pack(side="left", padx=(0, px(4)))
+        make_label(quick, ui, "Quick set", "label", theme.MUTED, theme.BG).pack(side="left", padx=(0, px(4)))
         for val in QUICK_SET:
             b = Button(quick, ui, str(val), lambda v=val: app._apply_preset_to_active(v), variant="chip",
                        width=46, height=24, radius=4)
@@ -236,9 +290,11 @@ class PerformancePage:
         osd.pack(anchor="e", pady=(px(8), 0))
         sw = Toggle(osd, ui, app.dpi_overlay_var, app._on_dpi_overlay_switch, width=26, height=14, bg=theme.BG)
         sw.pack(side="right")
-        lbl = make_label(osd, ui, "SHOW DPI CHANGES ON SCREEN", "label", theme.TEXT_2, theme.BG, cursor="hand2")
-        lbl.pack(side="right", padx=(0, px(8)))
-        lbl.bind("<Button-1>", lambda e: app.toggle_dpi_overlay())
+        box, lbl = icon_label(osd, ui, icons.screen_glyph, "Show the DPI on screen when it changes", "label",
+                              theme.TEXT_2, theme.BG, icon_color=theme.MUTED, cursor="hand2")
+        box.pack(side="right", padx=(0, px(8)))
+        for w in box.winfo_children():
+            w.bind("<Button-1>", lambda e: app.toggle_dpi_overlay())
         tip = ("When the DPI stage changes (DPI button on the mouse, tray), show the new DPI for a "
                "moment at the bottom of the screen.")
         for w in (sw, lbl):
@@ -264,8 +320,9 @@ class PerformancePage:
         row = card.body
         left = tk.Frame(row, bg=theme.SURFACE)
         left.pack(side="left", fill="y")
-        make_label(left, ui, "POLLING RATE · HZ", "label", theme.MUTED, theme.SURFACE).pack(anchor="w")
-        self.interval_label = make_label(left, ui, "", "mono", theme.TEXT_2, theme.SURFACE)
+        icon_label(left, ui, icons.pulse_glyph, "Polling rate · Hz", "label", theme.MUTED, theme.SURFACE)[0].pack(
+            anchor="w")
+        self.interval_label = make_label(left, ui, "", "body", theme.TEXT_2, theme.SURFACE)
         self.interval_label.pack(anchor="w", pady=(px(4), 0))
         seg_w = 430
         self.polling_seg = Segmented(row, ui, [(r, str(r)) for r in SUPPORTED_POLLING_RATES], app.polling_var,
@@ -286,7 +343,7 @@ class PerformancePage:
 
     def _show_interval(self) -> None:
         rate = self.app.polling_var.get() or 1000
-        self.interval_label.configure(text=f"EVERY {1000 / rate:g} MS")
+        self.interval_label.configure(text=f"1 report every {1000 / rate:g} ms")
 
     def refresh_polling(self) -> None:
         self.polling_seg.refresh()
@@ -305,9 +362,19 @@ class PerformancePage:
         active = active if 0 <= active < len(self.chips) else 0
         self.scale.set_stages([(c.dpi, c.hex_color, bool(c.enabled_var.get())) for c in self.chips], active)
         chip = self.chips[active]
-        self.hero_dpi.configure(text=f"{chip.dpi:,}")
+        self.hero_dpi.set(f"{chip.dpi:,}")
+        self._breath = -1.0
         self.hero_led.set(chip.hex_color, glow=1.0)
-        self.hero_stage.configure(text=f"DPI · STAGE {active + 1}")
+        self.hero_stage.configure(text=f"DPI · Stage {active + 1} of {len(self.chips)}")
+
+    def tick(self, now: float) -> None:
+        """Ambient clock (window shown): the active stage's LED breathes while the page is seen."""
+        if not self.hero_led.winfo_viewable():
+            return
+        level = motion.breathe(now)
+        if level != self._breath:
+            self._breath = level
+            self.hero_led.set(glow=0.45 + 0.55 * level)
 
     def flush(self) -> None:
         """Draw pending changes now (tests, screenshots)."""

@@ -7,7 +7,8 @@ Windows tray code turns into HICONs and the settings window turns into Tk images
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+import math
+from typing import Optional, Sequence, Tuple
 
 from . import theme
 from .gfx import (
@@ -15,6 +16,7 @@ from .gfx import (
     encode_ico,
     sd_circle,
     sd_inner_stroke,
+    sd_polyline,
     sd_round_rect,
     sd_segment,
     sd_subtract,
@@ -241,7 +243,257 @@ def open_glyph(size: int, color) -> Image:
     return img
 
 
-NAV_GLYPHS = (target_glyph, spark_glyph, battery_glyph, sliders_glyph)
+# --------------------------------------------------------------------------- line icons
+# One family for the whole window: drawn on a 24-unit grid with one stroke width and round
+# caps, in a single color. Every glyph is (size px, color, t=0.0, dot=None) -> Image:
+# `t` (0..1) is the hover animation frame of the glyphs that have one (their `motion`
+# attribute: "hold" stays at t=1 while hovered, "loop" plays once and starts over), `dot` a
+# small accent-colored dot at the top right (the selected page).
+
+def _sd_polygon(pts: Sequence[Tuple[float, float]]):
+    """Signed distance to a closed polygon (even-odd inside test + edge distance)."""
+    def f(px: float, py: float) -> float:
+        inside = False
+        d = 1e9
+        for i in range(len(pts)):
+            ax, ay = pts[i]
+            bx, by = pts[i - 1]
+            if (ay > py) != (by > py) and px < (bx - ax) * (py - ay) / (by - ay) + ax:
+                inside = not inside
+            ex, ey = bx - ax, by - ay
+            t = max(0.0, min(1.0, ((px - ax) * ex + (py - ay) * ey) / (ex * ex + ey * ey)))
+            qx, qy = ax + ex * t - px, ay + ey * t - py
+            d = min(d, (qx * qx + qy * qy) ** 0.5)
+        return -d if inside else d
+    return f
+
+
+class _Pen:
+    """Draws on a 24-unit grid scaled to the image; strokes are centered on the path."""
+
+    def __init__(self, n: int, color, angle: float = 0.0) -> None:
+        self.img = Image(n, n)
+        self.k = n / 24.0
+        self.r = max(1.25, n * 0.075) / 2.0          # half the stroke width, in px
+        self.color = color
+        self._rot = None
+        if angle:
+            c, s, mid = math.cos(-angle), math.sin(-angle), n / 2.0
+            self._rot = (c, s, mid)
+
+    def _put(self, sdf, opacity: float = 1.0, color=None) -> None:
+        if self._rot is not None:
+            c, s, mid = self._rot
+            inner = sdf
+            sdf = lambda px, py: inner(mid + (px - mid) * c - (py - mid) * s, mid + (px - mid) * s + (py - mid) * c)
+        self.img.fill(sdf, color or self.color, opacity=opacity)
+
+    def line(self, *pts: Tuple[float, float], opacity: float = 1.0) -> None:
+        k = self.k
+        self._put(sd_polyline([(x * k, y * k) for x, y in pts], self.r), opacity)
+
+    def ring(self, cx: float, cy: float, R: float) -> None:
+        k, r = self.k, self.r
+        cx, cy, R = cx * k, cy * k, R * k
+        self._put(lambda px, py: abs(math.hypot(px - cx, py - cy) - R) - r)
+
+    def box(self, x0: float, y0: float, x1: float, y1: float, rr: float) -> None:
+        k, r = self.k, self.r
+        shape = sd_round_rect(x0 * k, y0 * k, x1 * k, y1 * k, rr * k)
+        self._put(lambda px, py: abs(shape(px, py)) - r)
+
+    def arc(self, cx: float, cy: float, R: float, a0: float, a1: float) -> None:
+        """Arc from angle a0 to a1 (degrees, a1 > a0, screen coordinates: 90 points down)."""
+        k, r = self.k, self.r
+        cx, cy, R = cx * k, cy * k, R * k
+        a0r, span = math.radians(a0), math.radians(a1 - a0)
+        ax, ay = cx + R * math.cos(a0r), cy + R * math.sin(a0r)
+        bx, by = cx + R * math.cos(a0r + span), cy + R * math.sin(a0r + span)
+        tau = 2 * math.pi
+
+        def f(px: float, py: float) -> float:
+            if (math.atan2(py - cy, px - cx) - a0r) % tau <= span:
+                return abs(math.hypot(px - cx, py - cy) - R) - r
+            return min(math.hypot(px - ax, py - ay), math.hypot(px - bx, py - by)) - r
+        self._put(f)
+
+    def solid(self, sdf_units, opacity: float = 1.0, color=None) -> None:
+        """Fill a shape given in grid units: a callable (k) -> SDF in px."""
+        self._put(sdf_units(self.k), opacity, color)
+
+    def dot(self, color) -> None:
+        k = self.k
+        self.img.fill(sd_circle(21.0 * k, 3.0 * k, max(2.0, 2.6 * k)), color)
+
+
+def _pen(size: int, color, angle: float = 0.0) -> _Pen:
+    return _Pen(int(size), color, angle)
+
+
+def _finish(p: _Pen, dot) -> Image:
+    if dot is not None:
+        p.dot(dot)
+    return p.img
+
+
+def gauge_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A speedometer: the Performance page. Hover: the needle revs up."""
+    p = _pen(size, color)
+    p.arc(12, 14, 8, 160, 380)
+    a = math.radians(-50 + 42 * t)          # up and to the right; hover: towards the right end
+    p.line((12, 14), (12 + 5.6 * math.cos(a), 14 + 5.6 * math.sin(a)))
+    p.solid(lambda k: sd_circle(12 * k, 14 * k, 1.5 * k))
+    return _finish(p, dot)
+
+
+def bulb_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A light bulb: the Lighting page. Hover: it lights up."""
+    p = _pen(size, color)
+    if t > 0:
+        glass = lambda k: sd_union(sd_circle(12 * k, 10 * k, 5.6 * k),
+                                   _sd_polygon([(8.0 * k, 13.5 * k), (16.0 * k, 13.5 * k), (14.5 * k, 16.5 * k),
+                                                (9.5 * k, 16.5 * k)]))
+        p.solid(glass, opacity=0.45 * t)
+        for ang in (215, 270, 325):
+            a = math.radians(ang)
+            p.line((12 + 7.6 * math.cos(a), 10 + 7.6 * math.sin(a)), (12 + 9.4 * math.cos(a), 10 + 9.4 * math.sin(a)),
+                   opacity=t)
+    p.arc(12, 10, 5.6, 135, 405)
+    p.line((8.04, 13.96), (9.5, 16.5), (14.5, 16.5), (15.96, 13.96))
+    p.line((9.5, 19), (14.5, 19))
+    p.line((10.8, 21.5), (13.2, 21.5))
+    return _finish(p, dot)
+
+
+def battery_line_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A battery lying down: the Battery page and the battery read-outs. Hover: it fills up."""
+    p = _pen(size, color)
+    p.box(3, 7.5, 19, 16.5, 2.2)
+    p.line((21.6, 10.6), (21.6, 13.4))
+    right = 12.0 + 4.0 * t
+    p.solid(lambda k: sd_round_rect(6 * k, 10.2 * k, right * k, 13.8 * k, 0.6 * k))
+    return _finish(p, dot)
+
+
+def sliders_line_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """Two slider lines with knobs: the Settings page. Hover: the knobs slide."""
+    p = _pen(size, color)
+    for y, x_rest, x_hover in ((7.0, 15.0, 8.5), (17.0, 9.0, 15.5)):
+        x = x_rest + (x_hover - x_rest) * t
+        if x - 2.4 > 4:
+            p.line((4, y), (x - 2.4, y))
+        if x + 2.4 < 20:
+            p.line((x + 2.4, y), (20, y))
+        p.ring(x, y, 2.2)
+    return _finish(p, dot)
+
+
+def refresh_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A circular arrow: read the mouse again. Hover: one turn."""
+    p = _pen(size, color, angle=2 * math.pi * t)
+    p.arc(12, 12, 7.5, 0, 315)
+    p.line((19.6, 4.6), (19.6, 9.2), (15.0, 9.2))
+    return _finish(p, dot)
+
+
+def signal_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """Radio waves: the wireless connection."""
+    p = _pen(size, color)
+    p.arc(12, 18, 10, 225, 315)
+    p.arc(12, 18, 5.8, 225, 315)
+    p.solid(lambda k: sd_circle(12 * k, 18 * k, 1.6 * k))
+    return _finish(p, dot)
+
+
+def plug_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A plug: the cable connection."""
+    p = _pen(size, color)
+    p.line((9, 3.5), (9, 8))
+    p.line((15, 3.5), (15, 8))
+    p.box(6, 8, 18, 14, 3)
+    p.line((12, 14), (12, 20.5))
+    return _finish(p, dot)
+
+
+def screen_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A screen with a bar on it: the on-screen DPI."""
+    p = _pen(size, color)
+    p.box(3, 5, 21, 17, 2)
+    p.line((8, 13), (16, 13))
+    p.line((9, 20.5), (15, 20.5))
+    return _finish(p, dot)
+
+
+def pulse_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A pulse line: the polling rate."""
+    p = _pen(size, color)
+    p.line((3, 12), (7, 12), (9, 7), (13, 17), (15, 12), (21, 12))
+    return _finish(p, dot)
+
+
+def bolt_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A lightning bolt: Apply now."""
+    p = _pen(size, color)
+    p.line((13, 3), (6, 13), (11.2, 13), (10.4, 21), (17.6, 11), (12.2, 11), (13, 3))
+    return _finish(p, dot)
+
+
+def check_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A check mark: done (Saved, Applied)."""
+    p = _pen(size, color)
+    p.line((5, 12.5), (9.8, 17.2), (19, 7.2))
+    return _finish(p, dot)
+
+
+def chip_line_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A memory chip: the mouse's own memory (Save to mouse)."""
+    p = _pen(size, color)
+    p.box(6.5, 6.5, 17.5, 17.5, 1.8)
+    for v in (9.5, 14.5):
+        p.line((v, 3), (v, 6.5))
+        p.line((v, 17.5), (v, 21))
+        p.line((3, v), (6.5, v))
+        p.line((17.5, v), (21, v))
+    return _finish(p, dot)
+
+
+def target_line_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """Two rings: a DPI stage, make it the active one."""
+    p = _pen(size, color)
+    p.ring(12, 12, 7.5)
+    p.ring(12, 12, 2.5)
+    return _finish(p, dot)
+
+
+def drop_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A drop: change the color."""
+    p = _pen(size, color)
+    p.arc(12, 14.2, 6, -12, 192)
+    p.line((5.9, 13.0), (12, 3.5), (18.1, 13.0))
+    return _finish(p, dot)
+
+
+def copy_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """Two sheets: copy."""
+    p = _pen(size, color)
+    p.box(8.5, 8.5, 19.5, 19.5, 2)
+    p.line((15.5, 8.5), (15.5, 4.5), (4.5, 4.5), (4.5, 15.5), (8.5, 15.5))
+    return _finish(p, dot)
+
+
+def power_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A power symbol: switch a stage off (or on)."""
+    p = _pen(size, color)
+    p.line((12, 3.5), (12, 11.5))
+    p.arc(12, 13, 7.5, 312, 588)
+    return _finish(p, dot)
+
+
+for _g in (gauge_glyph, bulb_glyph, battery_line_glyph, sliders_line_glyph):
+    _g.motion = "hold"          # type: ignore[attr-defined]
+refresh_glyph.motion = "loop"   # type: ignore[attr-defined]
+
+NAV_GLYPHS = (gauge_glyph, bulb_glyph, battery_line_glyph, sliders_line_glyph)
 
 
 def stage_dot(size: int, color, ring=None) -> Image:

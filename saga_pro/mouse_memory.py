@@ -1,5 +1,5 @@
 """
-What the app last wrote to the mouse, so Apply live / Save to mouse can be disabled when they
+What the app last wrote to the mouse, so Apply now / Save to mouse can be disabled when they
 would change nothing.
 
 The live DPI settings can be read back from the mouse, but its onboard memory cannot (reads

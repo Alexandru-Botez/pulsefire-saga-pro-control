@@ -188,6 +188,7 @@ class AppResourceTests(unittest.TestCase):
         cpu = (time.process_time() - cpu0) / (time.perf_counter() - t0) * 100
         record("CPU while waiting in the tray", cpu, 3, "% of a core")
         self.assertLess(cpu, 3)
+        self.assertFalse(app.ambient.running, "the LED breathing clock runs with the window hidden")
         self.assertEqual(self.mouse.calls_since(mark), [], "the app talked to the mouse between polls")
         self.assertEqual(threading.active_count(), threads0)
         # the background threads sleep until there is work: no timed wake-ups

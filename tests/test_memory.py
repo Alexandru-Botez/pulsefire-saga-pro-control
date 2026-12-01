@@ -1,5 +1,5 @@
 """What the app remembers having written to the mouse (mouse_memory.py), and the fingerprints
-that decide whether Apply live / Save to mouse would change anything."""
+that decide whether Apply now / Save to mouse would change anything."""
 
 import json
 import os

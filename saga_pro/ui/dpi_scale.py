@@ -10,7 +10,7 @@ import math
 import tkinter as tk
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from . import theme
+from . import motion, theme
 from ..device.protocol import DPI_MAX, DPI_MIN, DPI_STEP
 from .gfx import mix, rgb_to_hex
 from .widgets import Ui, led_image
@@ -27,6 +27,11 @@ MAJOR_H, MINOR_H = 22, 14
 AXIS_Y = 101
 HEIGHT = 112
 SIDE = 24                   # room for the first and last axis label
+NEAR_H = 18                 # minor ticks right at the active value stand a little taller
+NEAR = 0.025                # how close (fraction of the scale) counts as "at the value"
+GLOW = 0.12                 # ticks left of the value fade from bright to dim over this span
+WAVE_MS = 450               # the ticks light up from the left up to the active stage
+WAVE_W = 0.06               # width of the bright band running along
 
 
 def fmt(dpi: int) -> str:
@@ -57,10 +62,17 @@ class DpiScale(tk.Canvas):
 
         base = px(BASE_Y)
         self._ticks = []
+        self._tick_x: List[int] = []
+        self._tick_style: List[Optional[Tuple[str, int]]] = []     # (color, height) as drawn
         for i in range(TICKS):
             x = round(self._x0 + (self._x1 - self._x0) * i / (TICKS - 1))
             h = px(MAJOR_H if i % 10 == 0 else MINOR_H)
             self._ticks.append(self.create_rectangle(x - 1, base - h, x + 1, base, width=0, fill=theme.TRACK))
+            self._tick_x.append(x)
+            self._tick_style.append(None)
+        self._shown: Optional[Tuple[int, int]] = None      # (active stage, its DPI) last drawn
+        self._wave: Optional[motion.Tween] = None
+        self._front: Optional[float] = None                 # where the wave is, 0..1 along the scale
         self._axis = []
         for d in AXIS:
             self._axis.append((d, self.create_text(self._x(d), px(AXIS_Y), text=axis_label(d),
@@ -85,6 +97,7 @@ class DpiScale(tk.Canvas):
         self.bind("<Down>", lambda e: self._cycle(-1))
         self.bind("<FocusIn>", lambda e: self._set_focus(True))
         self.bind("<FocusOut>", lambda e: self._set_focus(False))
+        self.bind("<Destroy>", lambda e: motion.stop(self._wave, finish=False), add="+")
 
     # ---- geometry ---------------------------------------------------------------------
 
@@ -126,6 +139,28 @@ class DpiScale(tk.Canvas):
             self._labels.append(self.create_text(0, 0, text="", font=self.ui.font("mono")))
             self._led_refs.append(None)
         self._redraw()
+        shown = (active, self._stages[active][0]) if 0 <= active < len(self._stages) else None
+        if self._shown is not None and shown != self._shown and self._drag is None:
+            self.wave()             # another stage, or its DPI set from outside the scale
+        self._shown = shown
+
+    @property
+    def waving(self) -> bool:
+        return self._wave is not None and self._wave.running
+
+    def wave(self) -> None:
+        """Light the ticks up from the left, a bright band running up to the active stage."""
+        motion.stop(self._wave, finish=False)
+
+        def step(t: float) -> None:
+            self._front = t * self._active_pos()
+            self._paint_ticks()
+
+        def done() -> None:
+            self._front = None
+            self._paint_ticks()
+
+        self._wave = motion.Tween(self, WAVE_MS, step, done=done, ease=motion.ease_out_cubic)
 
     def _label_rows(self) -> List[int]:
         """Row of each label: the upper one unless it would run into the label before it."""
@@ -176,21 +211,43 @@ class DpiScale(tk.Canvas):
                 self.tag_raise(item)
         self._paint_ticks()
 
+    def _active_pos(self) -> float:
+        return (self.marker_x(self._active) - self._x0) / max(1.0, self._x1 - self._x0)
+
     def _paint_ticks(self) -> None:
+        """Lit up to the active stage, brightest right at it; during a wave, only up to the
+        running band, which flashes the ticks it passes towards white."""
         if not self._stages:
             return
-        act = (self.marker_x(self._active) - self._x0) / max(1.0, self._x1 - self._x0)
+        px = self.ui.px
+        act = self._active_pos()
         span = 1.0 / (TICKS - 1)
+        front = self._front
+        base = px(BASE_Y)
         for i, item in enumerate(self._ticks):
             p = i * span
             d = abs(p - act)
+            major = i % 10 == 0
             if d < span / 2:
-                c = theme.TEXT
+                rgb = theme.TEXT
             elif p < act:
-                c = theme.MUTED if d < 0.08 else theme.DISABLED
+                rgb = mix(theme.DISABLED, theme.TEXT_2, max(0.0, 1.0 - d / GLOW))
             else:
-                c = theme.TRACK
-            self.itemconfigure(item, fill=c)
+                rgb = mix(theme.TRACK, theme.DISABLED, max(0.0, 1.0 - d / NEAR))
+            if front is not None:
+                if p > front and p <= act + span / 2:
+                    rgb = theme.TRACK                   # not reached yet
+                glow = max(0.0, 1.0 - abs(p - front) / WAVE_W)
+                if glow > 0 and p <= act + span / 2:
+                    rgb = mix(rgb, "#FFFFFF", 0.9 * glow)
+            color = rgb if isinstance(rgb, str) else rgb_to_hex(rgb)
+            h = px(MAJOR_H if major else (NEAR_H if d < NEAR else MINOR_H))
+            if self._tick_style[i] != (color, h):
+                if self._tick_style[i] is None or self._tick_style[i][1] != h:
+                    x = self._tick_x[i]
+                    self.coords(item, x - 1, base - h, x + 1, base)
+                self._tick_style[i] = (color, h)
+                self.itemconfigure(item, fill=color)
         active_dpi = self._stages[self._active][0]
         for d, item in self._axis:
             self.itemconfigure(item, fill=theme.TEXT if d == active_dpi else theme.DIM)
@@ -266,6 +323,8 @@ class DpiScale(tk.Canvas):
         old = self._stages[idx]
         if dpi != old[0]:
             self._stages[idx] = (dpi, old[1], old[2])
+            if idx == self._active:
+                self._shown = (idx, dpi)        # moved on the scale itself: no wave
             self._redraw()
             self._on_change(idx, dpi, final)
         elif final:

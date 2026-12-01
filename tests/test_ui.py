@@ -530,8 +530,8 @@ class AppTests(unittest.TestCase):
         app = self.start(FakeMouse())
         left = "~68 h of use left (rated)"                            # 76 % of 90 h, no history yet
         app.select_page(A.PAGE_BATTERY)
-        self.assertEqual(app.battery_page.left_tile.texts, ("TIME LEFT", "~68 h", "RATED · CONTINUOUS USE"))
-        self.assertEqual(app.battery_page.now_tile.texts, ("NOW", "76%", "3.90 V · 25 °C"))
+        self.assertEqual(app.battery_page.left_tile.texts, ("Time left", "~68 h", "Rated · continuous use"))
+        self.assertEqual(app.battery_page.now_tile.texts, ("Now", "76%", "3.90 V · 25 °C"))
         self.assertIn(left, app.tray.update.call_args[0][3])          # tooltip
         self.assertIn(left, app._build_tray_menu_spec().status_text)
         path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "battery_history.json")
@@ -626,7 +626,7 @@ class AppTests(unittest.TestCase):
     def test_alert_level_chosen_in_the_window_is_kept(self):
         app = self.start(FakeMouse())
         page = app.battery_page
-        self.assertEqual([t for _, t in page.alert_seg._opts], ["OFF", "5%", "10%", "15%"])
+        self.assertEqual([t for _, t in page.alert_seg._opts], ["Off", "5%", "10%", "15%"])
         self.assertEqual((page.alert_var.get(), page.full_var.get()), (10, True))
         page.alert_seg._select(3)                                     # 15 %, as a click on it
         self.assertEqual(page.alert_var.get(), 15)
@@ -824,7 +824,7 @@ class AppTests(unittest.TestCase):
         app._on_page_change(A.PAGE_LIGHTING)
         pump(app.root, 0.2)
 
-    # ---- Apply live / Save to mouse only when they would change something ----------------
+    # ---- Apply now / Save to mouse only when they would change something ----------------
     def test_dpi_buttons_follow_the_changes(self):
         app = self.start(FakeMouse())
         self.assertFalse(app.apply_live_btn.enabled)        # the window shows what the mouse uses

@@ -121,7 +121,7 @@ _current: Optional["ColorPopover"] = None
 
 
 def open_color_popover(master: tk.Misc, ui: Ui, color: str, on_change: Callable[[str, bool], None],
-                       anchor: Box, title: str = "LED COLOR", recents: Optional[List[str]] = None,
+                       anchor: Box, title: str = "LED color", recents: Optional[List[str]] = None,
                        on_close: Optional[Callable[[str, bool], None]] = None) -> "ColorPopover":
     """Open the picker under `anchor` (closing any other one first)."""
     if _current is not None:
@@ -141,7 +141,7 @@ class ColorPopover:
     PANEL = theme.SURFACE
 
     def __init__(self, master: tk.Misc, ui: Ui, color: str, on_change: Callable[[str, bool], None],
-                 anchor: Box, title: str = "LED COLOR", recents: Optional[List[str]] = None,
+                 anchor: Box, title: str = "LED color", recents: Optional[List[str]] = None,
                  on_close: Optional[Callable[[str, bool], None]] = None) -> None:
         global _current
         _current = self
@@ -230,7 +230,7 @@ class ColorPopover:
         picks = list(self.recents) or list(QUICK_COLORS)
         rec = tk.Frame(body, bg=self.PANEL)
         rec.pack(fill="x", pady=(px(12), 0))
-        make_label(rec, ui, "RECENT" if self.recents else "SUGGESTED", "label", theme.MUTED, self.PANEL).pack(
+        make_label(rec, ui, "Recent" if self.recents else "Suggested", "label", theme.MUTED, self.PANEL).pack(
             anchor="w", pady=(0, px(6)))
         d, gap = px(20), px(8)
         self.dots = tk.Canvas(rec, width=self.w, height=d, bg=self.PANEL, highlightthickness=0, bd=0, cursor="hand2")

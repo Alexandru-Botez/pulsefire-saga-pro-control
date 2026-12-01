@@ -6,6 +6,14 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Motion**: the large DPI rolls to its new value like an odometer, digit by digit; the DPI scale's ticks light up in a wave up to the active stage when it changes (and stay brighter near it); the polling rate's selection slides over with a small spring; **Save to mouse** turns into **✓ Saved** for a moment once the mouse has it (**Apply now** into **✓ Applied**); the active stage's LED breathes softly and the battery arrow in the sidebar bobs. Everything is short, plays only when something changes or the window is shown, and stops while the app waits in the tray. Animations follow Windows' *Animation effects* setting: off there, off here.
+- **Stage menu**: right-click a stage (or press `Shift+F10` / the Menu key on it) for *Make active* (`Enter`), *Change color…* (`C`), *Copy DPI* (`Ctrl+C`) and *Turn this stage off/on* (`Del`). The shortcuts work on a stage that has the keyboard focus (`Tab` to it).
+
+### Changed
+- **New icons**: one family of line icons, drawn with the same stroke and round ends: a gauge, a bulb, a battery and sliders for the pages (the selected one gets a small red dot), plus icons for the battery and DPI read-outs, the connection (radio waves or a plug), on-screen DPI, the polling rate, **Apply now** and **Save to mouse**. The page icons and **Refresh** move when you point at them: the sliders slide, the bulb lights up, the battery fills, the refresh arrow turns once.
+- **Words instead of capitals**: labels and buttons are in Segoe UI and in sentence case ("Save to mouse", "Polling rate", "Stage 2 of 5", "~3.4 d left", "1 report every 1 ms"); Consolas stays for numbers and shortcuts. **Apply live** is now **Apply now**, and **Refresh** has its name next to its icon.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added

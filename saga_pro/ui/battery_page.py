@@ -34,16 +34,16 @@ CHARGE_ROWS = 3
 
 
 def short_duration(seconds: Optional[float]) -> str:
-    """'45 MIN', '2 H 05', '3.9 D' for the charges table."""
+    """'45 min', '2 h 05', '3.9 d' for the charges table."""
     if seconds is None:
         return "—"
     minutes = int(round(max(0.0, seconds) / 60))
     if minutes < 60:
-        return f"{minutes} MIN"
+        return f"{minutes} min"
     if minutes < 48 * 60:
         h, m = divmod(minutes, 60)
-        return f"{h} H {m:02d}"
-    return f"{minutes / 1440:.1f} D"
+        return f"{h} h {m:02d}"
+    return f"{minutes / 1440:.1f} d"
 
 
 def day_label(t: float, now: float) -> str:
@@ -98,7 +98,7 @@ class LevelChart(tk.Canvas):
         for k in range(marks):
             frac = k / (marks - 1)
             t = series[0][0] + frac * (series[-1][0] + 86400 / PER_DAY - series[0][0])
-            text = "NOW" if k == marks - 1 else day_label(t, now).upper()
+            text = "Now" if k == marks - 1 else day_label(t, now)
             anchor = "w" if k == 0 else ("e" if k == marks - 1 else "center")
             self.create_text(round(frac * self._cw), self._plot_h + px(9), text=text, anchor=anchor,
                              font=self.ui.font("label"), fill=theme.MUTED, tags=("axis",))
@@ -117,20 +117,20 @@ class BatteryPage:
 
         # Title row: state, range of the chart
         _row, right = page_title(self.frame, ui, "Battery")
-        self.state_label = make_label(_row, ui, "", "mono", theme.MUTED, theme.BG)
+        self.state_label = make_label(_row, ui, "", "body", theme.MUTED, theme.BG)
         self.state_label.pack(side="left", padx=(px(14), 0), pady=(px(4), 0))
-        self.range_seg = Segmented(right, ui, [(d, f"{d}D") for d in RANGES], self.range_var,
-                                   lambda _v: self.refresh(), width=150, height=28, bg=theme.BG)
+        self.range_seg = Segmented(right, ui, [(d, f"{d} days") for d in RANGES], self.range_var,
+                                   lambda _v: self.refresh(), width=192, height=28, bg=theme.BG)
         self.range_seg.pack(side="right")
 
         # Read-outs
         tiles = tk.Frame(self.frame, bg=theme.BG)
         tiles.pack(fill="x", pady=(px(10), 0))
         tile_w = (width - 3 * TILE_GAP) // 4
-        self.now_tile = Tile(tiles, ui, "NOW", tile_w, TILE_H)
-        self.left_tile = Tile(tiles, ui, "TIME LEFT", tile_w, TILE_H)
-        self.drain_tile = Tile(tiles, ui, "AVG DRAIN", tile_w, TILE_H)
-        self.full_tile = Tile(tiles, ui, "LAST FULL", width - 3 * (tile_w + TILE_GAP), TILE_H)
+        self.now_tile = Tile(tiles, ui, "Now", tile_w, TILE_H)
+        self.left_tile = Tile(tiles, ui, "Time left", tile_w, TILE_H)
+        self.drain_tile = Tile(tiles, ui, "Average drain", tile_w, TILE_H)
+        self.full_tile = Tile(tiles, ui, "Last full", width - 3 * (tile_w + TILE_GAP), TILE_H)
         for i, t in enumerate((self.now_tile, self.left_tile, self.drain_tile, self.full_tile)):
             t.pack(side="left", padx=(0 if i == 0 else px(TILE_GAP), 0))
 
@@ -141,7 +141,7 @@ class BatteryPage:
         hdr.pack(fill="x")
         self.chart_title = make_label(hdr, ui, "", "label", theme.MUTED, theme.SURFACE)
         self.chart_title.pack(side="left")
-        for text, color in (("CHARGING", theme.INFO), ("ON BATTERY", theme.SUCCESS)):
+        for text, color in (("Charging", theme.INFO), ("On battery", theme.SUCCESS)):
             make_label(hdr, ui, text, "label", theme.MUTED, theme.SURFACE).pack(side="right", padx=(px(4), px(10)))
             make_label(hdr, ui, "■", "label", color, theme.SURFACE).pack(side="right")
         self.chart = LevelChart(chart_card.body, ui, width - 32)
@@ -153,13 +153,13 @@ class BatteryPage:
         bottom_h = 102
         alerts_card, alerts = panel(bottom, ui, ALERTS_W, bottom_h, padx=14, pady=12)
         alerts_card.pack(side="left", anchor="n")
-        make_label(alerts, ui, "LOW BATTERY ALERT", "label", theme.MUTED, theme.SURFACE).pack(anchor="w")
-        self.alert_seg = Segmented(alerts, ui, [(p, f"{p}%" if p else "OFF") for p in LOW_ALERT_CHOICES],
+        make_label(alerts, ui, "Low battery alert", "label", theme.MUTED, theme.SURFACE).pack(anchor="w")
+        self.alert_seg = Segmented(alerts, ui, [(p, f"{p}%" if p else "Off") for p in LOW_ALERT_CHOICES],
                                    self.alert_var, self._on_alert, width=ALERTS_W - 28, height=28)
         self.alert_seg.pack(anchor="w", pady=(px(6), 0))
         full = tk.Frame(alerts, bg=theme.SURFACE)
         full.pack(fill="x", pady=(px(10), 0))
-        lbl = make_label(full, ui, "WHEN FULLY CHARGED", "label", theme.TEXT_2, theme.SURFACE, cursor="hand2")
+        lbl = make_label(full, ui, "When fully charged", "label", theme.TEXT_2, theme.SURFACE, cursor="hand2")
         lbl.pack(side="left")
         lbl.bind("<Button-1>", lambda e: (self.full_var.set(not self.full_var.get()), self._on_full()))
         Toggle(full, ui, self.full_var, self._on_full, width=26, height=14).pack(side="right")
@@ -207,57 +207,57 @@ class BatteryPage:
             color = theme.battery_color(bat.level, charging)
             arrow = {ChargeStatus.CHARGING: "▲ ", ChargeStatus.NOT_CHARGING: "▼ ",
                      ChargeStatus.FULLY_CHARGED: "■ "}.get(bat.charge, "")
-            self.state_label.configure(text=arrow + bat.charge.label.upper(), fg=color)
+            self.state_label.configure(text=arrow + bat.charge.label, fg=color)
             self.now_tile.set(f"{bat.level}%", f"{bat.voltage_mv / 1000:.2f} V · {bat.temperature_c} °C", color)
             est = hist.estimate(bat.level, bat.charge, table.polling_rate if table else None, now=now)
             self._show_estimate(est)
         else:
-            text, color = ("ASLEEP", theme.WARNING) if asleep else ("NOT CONNECTED", theme.MUTED)
+            text, color = ("Asleep", theme.WARNING) if asleep else ("Not connected", theme.MUTED)
             self.state_label.configure(text=text, fg=color)
-            self.now_tile.set("--", "MOVE THE MOUSE TO WAKE IT" if asleep else "WAITING FOR THE MOUSE",
+            self.now_tile.set("--", "Move the mouse to wake it" if asleep else "Waiting for the mouse",
                               theme.MUTED)
             self._show_estimate(None)
 
         drain = hist.drain_per_day(now)
         if drain is None:
-            self.drain_tile.set("--", "NOT ENOUGH DATA YET", theme.MUTED)
+            self.drain_tile.set("--", "Not enough data yet", theme.MUTED)
         else:
-            self.drain_tile.set(f"{drain:.0f} %/d", "14-DAY AVERAGE")
+            self.drain_tile.set(f"{drain:.0f} %/d", "14-day average")
 
         charges = hist.charges(limit=CHARGE_ROWS)
         last_full = hist.last_full()
         if last_full is None:
-            self.full_tile.set("--", "NOT SEEN YET", theme.MUTED)
+            self.full_tile.set("--", "Not seen yet", theme.MUTED)
         else:
             done = next((c for c in charges if c.took is not None), None)
-            sub = f"{short_duration(done.took)} TO CHARGE" if done else time.strftime("AT %H:%M",
+            sub = f"{short_duration(done.took)} to charge" if done else time.strftime("At %H:%M",
                                                                                        time.localtime(last_full))
             self.full_tile.set(day_label(last_full, now), sub)
 
         days = self.range_var.get()
-        self.chart_title.configure(text=f"LEVEL · LAST {days} DAYS")
+        self.chart_title.configure(text=f"Level · last {days} days")
         self.chart.set_series(hist.level_series(now, days=days, per_day=PER_DAY), now)
         self._draw_charges(charges, now)
 
     def _show_estimate(self, est: Optional[Estimate]) -> None:
         if est is None:
-            self.left_tile.set("--", "", theme.MUTED, label="TIME LEFT")
+            self.left_tile.set("--", "", theme.MUTED, label="Time left")
             return
         if est.kind == "full":
-            self.left_tile.set("Full", "UNPLUG ANY TIME", theme.SUCCESS, label="TIME LEFT")
+            self.left_tile.set("Full", "Unplug any time", theme.SUCCESS, label="Time left")
         elif est.kind == "to_full":
-            self.left_tile.set(est.short(), "AT THIS CHARGE SPEED" if est.seconds is not None else "MEASURING...",
-                               theme.INFO if est.seconds is not None else theme.MUTED, label="FULL IN")
+            self.left_tile.set(est.short(), "At this charge speed" if est.seconds is not None else "Measuring...",
+                               theme.INFO if est.seconds is not None else theme.MUTED, label="Full in")
         else:
-            sub = {"use": "AT YOUR PACE", "rated": "RATED · CONTINUOUS USE"}.get(est.source, "")
+            sub = {"use": "At your pace", "rated": "Rated · continuous use"}.get(est.source, "")
             self.left_tile.set(est.short(), sub, theme.TEXT if est.seconds is not None else theme.MUTED,
-                               label="TIME LEFT")
+                               label="Time left")
 
     def _draw_charges(self, charges: List[Charge], now: float) -> None:
         c, ui, px = self.table, self.ui, self.ui.px
         c.delete("all")
         xs = [px(x) for x in self._cols]
-        for x, text, anchor in zip(xs, ("DATE", "CHARGE", "TOOK", "LASTED"), ("w", "w", "w", "e")):
+        for x, text, anchor in zip(xs, ("Date", "Charge", "Took", "Lasted"), ("w", "w", "w", "e")):
             c.create_text(x, px(7), text=text, anchor=anchor, font=ui.font("label"), fill=theme.MUTED)
         self.charge_rows = []
         if not charges:
@@ -269,12 +269,12 @@ class BatteryPage:
             y = px(16 + i * 21)
             c.create_line(0, y, w, y, fill=theme.HAIRLINE)
             if ch.took is None and ch.unplugged is None:
-                took, lasted = "CHARGING", "—"
+                took, lasted = "Charging", "—"
             else:
                 took = short_duration(ch.took)
                 lasted = short_duration(ch.lasted) if ch.lasted is not None else (
-                    f"{short_duration(now - ch.unplugged)} SO FAR" if ch.unplugged is not None else "—")
-            row = (day_label(ch.start, now).upper(), f"{ch.from_level}% → {ch.to_level}%", took, lasted)
+                    f"{short_duration(now - ch.unplugged)} so far" if ch.unplugged is not None else "—")
+            row = (day_label(ch.start, now), f"{ch.from_level}% → {ch.to_level}%", took, lasted)
             self.charge_rows.append(row)
             for x, text, anchor, fg in zip(xs, row, ("w", "w", "w", "e"),
                                            (theme.TEXT_2, theme.TEXT_2, theme.TEXT_2, theme.TEXT)):

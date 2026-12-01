@@ -28,7 +28,7 @@ from typing import Callable, List, Optional, Tuple
 import winreg
 
 from . import diagnostics
-from .ui import icons, theme
+from .ui import icons, motion, theme
 from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, LinkWatcher, NoReplyError, SagaProDevice
 from .lighting import (LightingConfig, Preset, color_at, frames_for, load_config, loop_seconds,
                       save_config)
@@ -110,20 +110,20 @@ LAUNCHER = os.path.join(ROOT_DIR, "PulsefireSagaPro.pyw")
 APP_ICON_FILE = os.path.join(ASSETS_DIR, "app.ico")
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
-PREVIEW_HINT = "Previewing on the mouse · Apply live or Save to mouse to keep the effect."
+PREVIEW_HINT = "Previewing on the mouse · Apply now or Save to mouse to keep the effect."
 
-# Tooltips of Apply live / Save to mouse
+# Tooltips of Apply now / Save to mouse
 TIPS = {
     "dpi_apply": "Send these settings to the mouse now. They last until it is switched off; "
                  "Save to mouse keeps them.",
     "dpi_apply_same": "Nothing to apply: the mouse already uses these settings.",
-    "dpi_save": "Store these settings in the mouse's own memory: they stay after it is switched off, "
-                "on any computer, even with this app closed.",
+    "dpi_save": "Writes all 5 stages and the polling rate to the mouse's own memory: kept after "
+                "unplugging, on any computer, even with this app closed.",
     "dpi_save_same": "Already saved in the mouse's own memory.",
     "light_apply": "Play this on the mouse now. It lasts until the mouse is switched off; "
                    "Save to mouse keeps it.",
     "light_apply_same": "Nothing to apply: the mouse already plays this.",
-    "light_save": "Store this in the mouse's own memory: it stays after the mouse is switched off, "
+    "light_save": "Writes this effect to the mouse's own memory: kept after unplugging, "
                   "even with this app closed.",
     "light_save_same": "Already saved in the mouse's own memory.",
 }
@@ -146,7 +146,7 @@ def _effect_digest(signature: tuple) -> str:
 
 
 def lighting_target(cfg: LightingConfig) -> dict:
-    """What Apply live / Save to mouse would put on the mouse for this lighting config."""
+    """What Apply now / Save to mouse would put on the mouse for this lighting config."""
     if not cfg.enabled:
         return {"on": False}
     p = cfg.active
@@ -283,7 +283,7 @@ class SagaProApp:
         # Live preview stream: (preset, clock origin) to play, or None when stopped
         self._stream_src: Optional[Tuple[Preset, float]] = None
         self._stream_wake = threading.Event()
-        # What the app last wrote to the mouse: Apply live / Save to mouse stay disabled while
+        # What the app last wrote to the mouse: Apply now / Save to mouse stay disabled while
         # they would change nothing (mouse_memory.py).
         self.memory = MouseMemory()
         # Battery readings over time, for "time left" and "full in" (battery_estimate.py)
@@ -304,6 +304,7 @@ class SagaProApp:
         self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
         self._light_live = self.memory.get("lighting_live")
         self._light_seq = 0              # newest lighting upload; the buttons wait for it
+        self._light_flash: Optional[Tuple[int, bool]] = None    # (seq, save) of an Apply/Save click
         self._light_writing = False
         self._actions_job: Optional[str] = None
         self._actions_ready = False
@@ -445,6 +446,11 @@ class SagaProApp:
         self.refresh_btn = self.sidebar.refresh_btn
         for i in range(len(self.page_frames)):          # Ctrl+1..4: the pages
             self.root.bind(f"<Control-Key-{i + 1}>", lambda e, i=i: self.select_page(i))
+        # One slow clock for the looping touches (stage LEDs breathing, the battery arrow);
+        # it only runs while the window is shown.
+        self.ambient = motion.Ambient(self.root, self._window_visible)
+        self.ambient.add(self.sidebar.tick)
+        self.ambient.add(perf.tick)
 
         # Status line under the page
         footer = tk.Frame(main, bg=theme.BG, height=px(FOOTER_HEIGHT))
@@ -583,7 +589,7 @@ class SagaProApp:
         except OSError as exc:
             self._set_status(f"Could not open the log: {exc}", kind="error")
 
-    # ---- Apply live / Save to mouse: only when they would change something ------------------
+    # ---- Apply now / Save to mouse: only when they would change something ------------------
 
     def dpi_ui_changed(self) -> None:
         """A DPI row or the polling rate changed in the window."""
@@ -754,6 +760,7 @@ class SagaProApp:
     def lighting_apply(self, save: bool) -> None:
         cfg = self.light_cfg
         preset, bri, enabled = cfg.active.copy(), cfg.brightness, cfg.enabled
+        self._light_flash = (self._light_seq + 1, save)     # this write's button says "Saved" when done
         if enabled:
             self._set_status(f"Uploading “{preset.name}”...", kind="busy")
             self._submit_light_write(lambda seq, target: self._light_upload_job(preset, bri, save, seq, target))
@@ -796,7 +803,7 @@ class SagaProApp:
             if save:
                 msg = f"Saved to mouse · “{preset.name}” stays on after power off"
             else:
-                msg = f"Applied live · “{preset.name}”" + ("" if quiet else " (Save to mouse to keep it)")
+                msg = f"Applied · “{preset.name}”" + ("" if quiet else " (Save to mouse to keep it)")
             self._call_soon(lambda: self._after_light_job(msg, "ok", seq=seq, target=target, save=save))
         except Exception as exc:
             self._call_soon(lambda e=str(exc): self._after_light_job(f"Lighting failed: {e}", "error", seq=seq))
@@ -826,6 +833,11 @@ class SagaProApp:
                 self._set_light_live(target)
                 if save:
                     self.memory.set("lighting_saved", target)
+                if self._light_flash is not None and self._light_flash[0] == seq:
+                    page = self.lighting_page
+                    (page.save_btn if save else page.apply_btn).flash("Saved" if save else "Applied",
+                                                                      icons.check_glyph)
+                    self._light_flash = None
             else:
                 self._set_light_live(None)          # may be half written
             if seq == self._light_seq:
@@ -889,6 +901,10 @@ class SagaProApp:
             self.lighting_page.show()
         else:
             self.lighting_page.hide()
+        if self._window_visible():
+            self.ambient.wake()
+        else:
+            self.ambient.sleep()
         self._update_stream()
 
     def _window_visible(self) -> bool:
@@ -1337,7 +1353,8 @@ class SagaProApp:
             color, stages = self._overlay_stages(table.active_stage)
             self.dpi_overlay.update_if_shown(table.active_stage, table.active_dpi, color, stages)
             self.sidebar.set_dpi(f"{table.active_dpi}", color if isinstance(color, str) else rgb_to_hex(color),
-                                 f"STAGE {table.active_stage + 1}")
+                                 (f"Stage {table.active_stage + 1} of {len(table.stages)}",
+                                  f"Stage {table.active_stage + 1}"))
         else:
             self.sidebar.set_dpi("--", None)
 
@@ -1399,7 +1416,7 @@ class SagaProApp:
 
     def apply_settings_async(self, save_onboard: bool = True) -> None:
         table = self._collect_table_from_ui()
-        self._set_status("Saving to mouse..." if save_onboard else "Applying live...", kind="busy")
+        self._set_status("Saving to mouse..." if save_onboard else "Applying...", kind="busy")
         self._start_dpi_write(table, save_onboard)
 
     def _start_dpi_write(self, table: DpiTable, save_onboard: bool) -> None:
@@ -1415,7 +1432,7 @@ class SagaProApp:
             note = ""
             if confirmed.polling_rate != table.polling_rate:
                 note = f" (mouse capped polling to {confirmed.polling_rate} Hz in this mode)"
-            prefix = "Saved to mouse" if save_onboard else "Applied live"
+            prefix = "Saved to mouse" if save_onboard else "Applied"
             msg = f"{prefix} · {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
             diagnostics.log(msg)
             self._call_soon(lambda: self._after_write_ok(msg, confirmed, save_onboard))
@@ -1429,6 +1446,7 @@ class SagaProApp:
             self.memory.set("dpi_saved", table_fingerprint(confirmed))
         self._sync_ui_from_state(silent=False)
         self._set_status(msg, kind="ok")
+        (self.save_btn if saved else self.apply_live_btn).flash("Saved" if saved else "Applied", icons.check_glyph)
 
     def _after_write_failed(self, err: str) -> None:
         self._dpi_writing = False
@@ -1526,6 +1544,7 @@ class SagaProApp:
                 pass
         self.root.lift()
         self.root.focus_force()
+        self.ambient.wake()
         page = self.page_var.get()
         if page == PAGE_LIGHTING:
             self.lighting_page.show()
@@ -1550,6 +1569,7 @@ class SagaProApp:
 
     def hide_window(self) -> None:
         self.root.withdraw()
+        self.ambient.sleep()
         self.lighting_page.hide()
         self._update_stream()
 

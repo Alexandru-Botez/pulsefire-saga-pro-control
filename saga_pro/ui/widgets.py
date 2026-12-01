@@ -12,9 +12,9 @@ import math
 import tkinter as tk
 import tkinter.font as tkfont
 from collections import OrderedDict
-from typing import Callable, Dict, Hashable, Optional, Sequence, Tuple
+from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
 
-from . import theme
+from . import motion, theme
 from .gfx import (
     Image,
     mix,
@@ -57,6 +57,8 @@ class Ui:
         self.mono = pick("Consolas", "Cascadia Mono", "DejaVu Sans Mono", "Courier New") or "TkFixedFont"
         light = pick("Segoe UI Variable Display Light", "Segoe UI Light", "Segoe UI Semilight")
         semibold = pick("Segoe UI Variable Display Semib", "Segoe UI Semibold")
+        text_semibold = pick("Segoe UI Variable Text Semibold", "Segoe UI Variable Text Semibol",
+                             "Segoe UI Semibold")
         f, d, m = self.family, self.family_display, self.mono
 
         def lighter(size: int) -> tuple:
@@ -65,19 +67,22 @@ class Ui:
         def heavier(size: int) -> tuple:
             return (semibold, size) if semibold else (d, size, "bold")
 
+        # Words are in Segoe UI and in sentence case; Consolas is kept for numbers that line up
+        # (DPI fields, read-outs) and for keyboard shortcuts.
         self.fonts = {
             "title": heavier(10),          # device name
-            "label": (m, 8),               # SECTION LABELS, in capitals
+            "label": (f, 9),               # section labels, small read-out lines
             "mono": (m, 9),
             "mono_bold": (m, 9, "bold"),
             "body": (f, 10),
             "body_bold": (f, 10, "bold"),
             "small": (f, 9),
             "tiny": (f, 8),
-            "button": (m, 9, "bold"),
-            "chip": (m, 8),
-            "seg": (m, 9),
-            "nav": (m, 9),
+            "button": (text_semibold, 9) if text_semibold else (f, 9, "bold"),
+            "chip": (f, 9),
+            "seg": (f, 9),
+            "nav": (f, 10),
+            "kbd": (m, 8),                 # keyboard shortcuts (context menus)
             "field": (m, 10),
             "stat": lighter(14),           # sidebar read-outs
             "big": lighter(19),            # tiles
@@ -116,13 +121,25 @@ class Ui:
     def font(self, key: str) -> tuple:
         return self.fonts[key]
 
-    def measure(self, text: str, key: str) -> int:
+    def _font_obj(self, key: str) -> tkfont.Font:
         spec = self.fonts[key]
         fo = self._font_objs.get(spec)
         if fo is None:
             fo = tkfont.Font(root=self.root, font=spec)
             self._font_objs[spec] = fo
-        return fo.measure(text)
+        return fo
+
+    def measure(self, text: str, key: str) -> int:
+        return self._font_obj(key).measure(text)
+
+    def linespace(self, key: str) -> int:
+        return int(self._font_obj(key).metrics("linespace"))
+
+    def glyph(self, glyph: Callable[..., Image], size: float, color, t: float = 0.0, dot=None) -> tk.PhotoImage:
+        """A line icon from icons.py at `size` 96-DPI px (cached per frame and color)."""
+        s = self.px(size)
+        color = _hex(color)
+        return self.gfx_image(("glyph", glyph, s, color, t, dot), lambda: glyph(s, color, t, dot))
 
     # ---- images ----------------------------------------------------------------
 
@@ -173,6 +190,19 @@ class Ui:
 
 def make_label(parent: tk.Misc, ui: Ui, text: str, font: str, fg: str, bg: str, **kw) -> tk.Label:
     return tk.Label(parent, text=text, font=ui.font(font), fg=fg, bg=bg, bd=0, padx=0, pady=0, **kw)
+
+
+def icon_label(parent: tk.Misc, ui: Ui, glyph: Callable[..., Image], text: str, font: str, fg: str, bg: str,
+               icon_color: Optional[str] = None, size: int = 14, gap: int = 6, **kw) -> Tuple[tk.Frame, tk.Label]:
+    """A line icon from icons.py and a label side by side: (frame, the text label)."""
+    box = tk.Frame(parent, bg=bg)
+    img = ui.glyph(glyph, size, icon_color or fg)
+    icon = tk.Label(box, image=img, bg=bg, bd=0, **({"cursor": kw["cursor"]} if "cursor" in kw else {}))
+    icon.image = img            # type: ignore[attr-defined]  # keep a reference
+    icon.pack(side="left", padx=(0, ui.px(gap)))
+    lbl = make_label(box, ui, text, font, fg, bg, **kw)
+    lbl.pack(side="left")
+    return box, lbl
 
 
 def cancel_after(widget: tk.Misc, job: Optional[str]) -> None:
@@ -258,6 +288,49 @@ def panel(parent: tk.Misc, ui: Ui, width: int, height: int, padx: int = 16, pady
 
 # --------------------------------------------------------------------------- buttons
 
+class GlyphMotion:
+    """Hover animation of a line icon from icons.py: `t` goes 0 -> 1 in 400 ms when the pointer
+    comes in. "hold" icons (sliders slide, bulb lights, battery fills) go back when it leaves;
+    "loop" icons (refresh: one turn) play once and start over."""
+
+    MS = 400
+    STEPS = {"hold": 10, "loop": 20}
+
+    def __init__(self, widget: tk.Misc, glyph, repaint: Callable[[], None]) -> None:
+        self.widget, self.repaint = widget, repaint
+        self.kind = getattr(glyph, "motion", None) if glyph is not None else None
+        self.t = 0.0
+        self._tween: Optional[motion.Tween] = None
+
+    def _set(self, t: float) -> None:
+        steps = self.STEPS.get(self.kind or "", 10)
+        q = round(t * steps) / steps
+        if self.kind == "loop" and q >= 1.0:
+            q = 0.0
+        if q != self.t:
+            self.t = q
+            self.repaint()
+
+    def enter(self) -> None:
+        if self.kind is None or (self.kind == "loop" and self._tween is not None and self._tween.running):
+            return
+        motion.stop(self._tween, finish=False)
+        start = self.t if self.kind == "hold" else 0.0
+        self._tween = motion.Tween(self.widget, self.MS * (1.0 - start), lambda e: self._set(start + (1.0 - start) * e),
+                                   ease=motion.ease_in_out_sine if self.kind == "loop" else motion.ease_out_cubic)
+
+    def leave(self) -> None:
+        if self.kind != "hold":
+            return
+        motion.stop(self._tween, finish=False)
+        start = self.t
+        if start > 0:
+            self._tween = motion.Tween(self.widget, 220 * start, lambda e: self._set(start * (1.0 - e)))
+
+    def cancel(self) -> None:
+        motion.stop(self._tween, finish=False)
+
+
 class Button(tk.Canvas):
     # fill None: the background the button sits on (outlined buttons)
     VARIANTS = {
@@ -275,11 +348,13 @@ class Button(tk.Canvas):
     DISABLED_FG = "#55555D"
     ICON_SIZE = 16          # 96-DPI px
     ICON_GAP = 8
+    FLASH_MS = 300          # one morph of flash()
 
     def __init__(self, parent: tk.Misc, ui: Ui, text: str, command: Callable[[], None],
                  variant: str = "secondary", width: int = 120, height: int = 40, radius: int = 6,
                  bg: str = theme.BG, font: Optional[str] = None,
-                 icon: Optional[Callable[[int, str], Image]] = None) -> None:
+                 icon: Optional[Callable[..., Image]] = None, icon_size: Optional[int] = None,
+                 icon_gap: Optional[int] = None) -> None:
         self.ui = ui
         self.v = dict(self.VARIANTS[variant])
         self._cw, self._ch, self._r = ui.px(width), ui.px(height), ui.px(radius)
@@ -291,11 +366,21 @@ class Button(tk.Canvas):
         self._enabled = True
         self._focus = False
         self._font_key = font or self.v["font"]
-        self._icon = icon                      # draws the glyph: (size px, color) -> Image
+        self._icon = icon                      # draws the glyph: (size px, color[, t, dot]) -> Image
+        self._icon_size = icon_size or self.ICON_SIZE
+        self._icon_gap = self.ICON_GAP if icon_gap is None else icon_gap
+        self._fg = self.v["fg"]
+        self._motion = GlyphMotion(self, icon, self._paint_icons)
         self._img = self.create_image(0, 0, anchor="nw")
         self._icon_item = self.create_image(0, self._ch / 2, anchor="w") if icon else None
-        self._txt = self.create_text(self._cw / 2, self._ch / 2, text=text, fill=self.v["fg"],
+        self._txt = self.create_text(0, self._ch / 2, text=text, fill=self.v["fg"], anchor="w",
                                      font=ui.font(self._font_key))
+        # flash(): a second label that morphs in over the first one
+        self._flash: Optional[dict] = None
+        self._alt_txt = self._alt_icon = None
+        self._alt_glyph = None
+        self._alt_pos: Tuple[Optional[float], float] = (None, 0.0)
+        self._dy: Tuple[float, Optional[float]] = (0.0, None)
         self._layout(text)
         for seq, fn in (("<Enter>", self._on_enter), ("<Leave>", self._on_leave),
                         ("<ButtonPress-1>", self._on_press), ("<ButtonRelease-1>", self._on_release),
@@ -303,26 +388,46 @@ class Button(tk.Canvas):
                         ("<FocusIn>", lambda e: self._set_focus(True)),
                         ("<FocusOut>", lambda e: self._set_focus(False))):
             self.bind(seq, fn)
+        self.bind("<Destroy>", self._on_destroy, add="+")
         self._redraw()
 
+    # ---- layout -------------------------------------------------------------------
+
+    def _group(self, text: str, icon: bool) -> Tuple[Optional[float], float]:
+        """x of the icon and the text, so that the pair is centered."""
+        px = self.ui.px
+        s, gap = px(self._icon_size), px(self._icon_gap)
+        tw = self.ui.measure(text, self._font_key) if text else 0
+        total = tw
+        if icon:
+            total += s + (gap if text else 0)
+        x = round((self._cw - total) / 2)
+        text_x = x + (s + (gap if text else 0) if icon else 0)
+        return (x if icon else None), text_x
+
     def _layout(self, text: str) -> None:
-        """Center the text, or the icon + text group when there is an icon."""
-        if self._icon_item is None:
-            self.coords(self._txt, self._cw / 2, self._ch / 2)
-            self.itemconfigure(self._txt, anchor="center")
-            return
-        s, gap = self.ui.px(self.ICON_SIZE), self.ui.px(self.ICON_GAP)
-        if not text:
-            self.coords(self._icon_item, round((self._cw - s) / 2), self._ch / 2)
-            return
-        x0 = (self._cw - (s + gap + self.ui.measure(text, self._font_key))) / 2
-        self.coords(self._icon_item, round(x0), self._ch / 2)
-        self.coords(self._txt, x0 + s + gap, self._ch / 2)
-        self.itemconfigure(self._txt, anchor="w")
+        self._base_pos = self._group(text, self._icon_item is not None)
+        self._place(*self._dy)
+
+    def _place(self, dy: float, alt_dy: Optional[float] = None) -> None:
+        """Put the label `dy` px below its resting place (and the flash label `alt_dy`)."""
+        self._dy = (dy, alt_dy)
+        cy = self._ch / 2
+        ix, tx = self._base_pos
+        if self._icon_item is not None:
+            self.coords(self._icon_item, ix, round(cy + dy))
+        self.coords(self._txt, tx, round(cy + dy))
+        if self._alt_txt is not None:
+            ax, atx = self._alt_pos
+            y = -1000 if alt_dy is None else round(cy + alt_dy)
+            self.coords(self._alt_txt, atx, y)
+            self.coords(self._alt_icon, ax if ax is not None else -1000, y)
+
+    # ---- drawing ------------------------------------------------------------------
 
     def _redraw(self) -> None:
         v = self.v
-        if not self._enabled:
+        if not (self._enabled or self._flash is not None):
             # Flat and dim, no border: reads as "nothing to do here" next to an enabled button.
             fill, fg, border = self.DISABLED_FILL, self.DISABLED_FG, None
         else:
@@ -334,19 +439,35 @@ class Button(tk.Canvas):
         img = self.ui.rrect(self._cw, self._ch, self._r, fill, None, border, bw)
         self.itemconfigure(self._img, image=img)
         self.itemconfigure(self._txt, fill=fg)
+        if self._alt_txt is not None:
+            self.itemconfigure(self._alt_txt, fill=fg)
+        self._fg = fg
+        self._paint_icons()
+
+    def _paint_icons(self) -> None:
         if self._icon_item is not None:
-            s = self.ui.px(self.ICON_SIZE)
-            glyph = self.ui.gfx_image(("btn-icon", self._icon, s, fg), lambda: self._icon(s, fg))
-            self.itemconfigure(self._icon_item, image=glyph)
+            self.itemconfigure(self._icon_item, image=self._glyph_image(self._icon, self._motion.t))
+        if self._alt_icon is not None:
+            self.itemconfigure(self._alt_icon, image=self._glyph_image(self._alt_glyph, 0.0) if self._alt_glyph else "")
+
+    def _glyph_image(self, glyph, t: float) -> tk.PhotoImage:
+        s, fg = self.ui.px(self._icon_size), self._fg
+        if t:
+            return self.ui.gfx_image(("btn-icon", glyph, s, fg, t), lambda: glyph(s, fg, t))
+        return self.ui.gfx_image(("btn-icon", glyph, s, fg), lambda: glyph(s, fg))
+
+    # ---- events -------------------------------------------------------------------
 
     def _on_enter(self, _e=None) -> None:
         if self._enabled:
             self._state = "hover"
             self._redraw()
+            self._motion.enter()
 
     def _on_leave(self, _e=None) -> None:
         self._state = "normal"
         self._redraw()
+        self._motion.leave()
 
     def _on_press(self, _e=None) -> None:
         if self._enabled:
@@ -371,6 +492,16 @@ class Button(tk.Canvas):
         self._focus = focus
         self._redraw()
 
+    def _on_destroy(self, e: tk.Event) -> None:
+        if e.widget is self:
+            self._motion.cancel()
+            st, self._flash = self._flash, None
+            if st:
+                motion.stop(st["tween"], finish=False)
+                cancel_after(self, st["job"])
+
+    # ---- state --------------------------------------------------------------------
+
     def set_enabled(self, enabled: bool) -> None:
         enabled = bool(enabled)
         if enabled == self._enabled:
@@ -385,24 +516,71 @@ class Button(tk.Canvas):
     def enabled(self) -> bool:
         return self._enabled
 
-    def set_text(self, text: str, icon: Optional[Callable[[int, str], Image]] = None) -> None:
+    def set_text(self, text: str, icon: Optional[Callable[..., Image]] = None) -> None:
         """New label; `icon` swaps the glyph of a button made with one."""
         self.itemconfigure(self._txt, text=text)
         self._layout(text)
         if icon is not None and self._icon_item is not None and icon is not self._icon:
             self._icon = icon
+            self._motion = GlyphMotion(self, icon, self._paint_icons)
             self._redraw()
 
     @property
     def text(self) -> str:
+        """The button's own label (not a flash() message showing over it)."""
         return self.itemcget(self._txt, "text")
+
+    # ---- flash ----------------------------------------------------------------------
+
+    @property
+    def flash_text(self) -> Optional[str]:
+        """The flash() message while it shows, else None."""
+        return self.itemcget(self._alt_txt, "text") if self._flash is not None else None
+
+    def flash(self, text: str, icon: Optional[Callable[..., Image]] = None, hold_ms: int = 1400) -> None:
+        """Morph the label into `text` (a check and "Saved"), hold it, then morph back. The label
+        slides up and out while the message comes in from below, with a small overshoot. Drawn
+        as enabled throughout, even if the button gets disabled meanwhile."""
+        self._end_flash(redraw=False)
+        if self._alt_txt is None:
+            self._alt_txt = self.create_text(-1000, -1000, anchor="w", font=self.ui.font(self._font_key))
+            self._alt_icon = self.create_image(-1000, -1000, anchor="w")
+        self.itemconfigure(self._alt_txt, text=text)
+        self._alt_glyph = icon
+        self._alt_pos = self._group(text, icon is not None)
+        st = self._flash = {"tween": None, "job": None}
+        self._redraw()
+        h = self._ch
+
+        def hold() -> None:
+            if self._flash is st:
+                st["job"] = self.after(hold_ms, back)
+
+        def back() -> None:
+            st["job"] = None
+            if self._flash is st:
+                st["tween"] = motion.Tween(self, self.FLASH_MS, lambda e: self._place(h * (1 - e), -h * e),
+                                           done=self._end_flash, ease=motion.ease_out_back)
+
+        self._place(0, h)
+        st["tween"] = motion.Tween(self, self.FLASH_MS, lambda e: self._place(-h * e, h * (1 - e)),
+                                   done=hold, ease=motion.ease_out_back)
+
+    def _end_flash(self, redraw: bool = True) -> None:
+        st, self._flash = self._flash, None
+        if st is not None:
+            motion.stop(st["tween"], finish=False)
+            cancel_after(self, st["job"])
+        self._place(0, None)
+        if redraw:
+            self._redraw()
 
 
 class Tooltip:
     """Small dark hint shown under a widget after the pointer rests on it.
     `text` is called each time, so it can explain the widget's current state."""
 
-    DELAY_MS = 450
+    DELAY_MS = 400
 
     def __init__(self, widget: tk.Misc, ui: Ui, text: Callable[[], str], width: int = 260) -> None:
         self.widget, self.ui, self.text, self.width = widget, ui, text, width
@@ -427,8 +605,10 @@ class Tooltip:
         tip.wm_overrideredirect(True)
         tip.attributes("-topmost", True)
         tip.configure(bg=theme.BORDER_STRONG)
-        tk.Label(tip, text=text, font=ui.font("small"), fg=theme.TEXT, bg=theme.SURFACE_2, justify="left",
-                 wraplength=px(self.width), padx=px(10), pady=px(7)).pack(padx=1, pady=1)
+        box = tk.Frame(tip, bg=theme.SURFACE_2)
+        box.pack(padx=1, pady=1)
+        tk.Label(box, text=text, font=ui.font("small"), fg=theme.TEXT, bg=theme.SURFACE_2, justify="left",
+                 wraplength=px(self.width), padx=px(10), pady=px(7)).pack(side="left")
         tip.update_idletasks()
         w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
         x = self.widget.winfo_rootx() + (self.widget.winfo_width() - w) // 2
@@ -450,10 +630,165 @@ class Tooltip:
             self._tip = None
 
 
+# --------------------------------------------------------------------------- context menu
+
+class ContextMenu:
+    """Small dark menu: a title, then an icon, a label and a keyboard shortcut per row. It opens
+    at the pointer (fading and sliding in over 120 ms); Up/Down/Enter/Escape work, and a click
+    outside or leaving the window closes it.
+    `items`: (glyph, label, shortcut, command, danger) per row."""
+
+    WIDTH = 224
+    ROW_H = 30
+    TITLE_H = 26
+    PAD = 5
+    OPEN_MS = 120
+    DANGER = "#FF5A6E"
+
+    def __init__(self, parent: tk.Misc, ui: Ui, title: str,
+                 items: Sequence[Tuple[Callable[..., Image], str, str, Callable[[], None], bool]],
+                 on_close: Optional[Callable[[], None]] = None) -> None:
+        self.parent, self.ui, self.title, self.items, self.on_close = parent, ui, title, list(items), on_close
+        self.top: Optional[tk.Toplevel] = None
+        self.index = 0
+        self._tween: Optional[motion.Tween] = None
+        self._rows: List[Tuple[int, int, int, int]] = []
+
+    @property
+    def is_open(self) -> bool:
+        return self.top is not None
+
+    @property
+    def labels(self) -> List[str]:
+        return [label for _g, label, _k, _c, _d in self.items]
+
+    def open(self, x_root: int, y_root: int) -> None:
+        self.close()
+        ui, px = self.ui, self.ui.px
+        w = px(self.WIDTH)
+        h = px(self.PAD * 2 + self.TITLE_H) + len(self.items) * px(self.ROW_H)
+        top = self.top = tk.Toplevel(self.parent)
+        top.wm_overrideredirect(True)
+        top.attributes("-topmost", True)
+        top.configure(bg=theme.BG)
+        cv = self.canvas = tk.Canvas(top, width=w, height=h, bg=theme.BG, highlightthickness=0, bd=0)
+        cv.pack()
+        cv.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, px(9), "#141416", theme.BG, "#2E2E33",
+                                                          max(1, px(1))))
+        x0 = px(self.PAD)
+        cv.create_text(x0 + px(10), px(self.PAD) + px(self.TITLE_H) / 2, anchor="w", text=self.title,
+                       font=ui.font("tiny"), fill=theme.MUTED)
+        self._hl = cv.create_image(x0, 0, anchor="nw", image=ui.rrect(w - 2 * x0, px(self.ROW_H), px(6),
+                                                                       theme.SURFACE_HOVER))
+        self._rows = []
+        y = px(self.PAD + self.TITLE_H)
+        for glyph, label, key, _cmd, danger in self.items:
+            fg = self.DANGER if danger else theme.TEXT
+            cy = y + px(self.ROW_H) / 2
+            icon = cv.create_image(x0 + px(10), cy, anchor="w", image=ui.glyph(glyph, 15, fg))
+            text = cv.create_text(x0 + px(35), cy, anchor="w", text=label, font=ui.font("body"), fill=fg)
+            cv.create_text(w - x0 - px(10), cy, anchor="e", text=key, font=ui.font("kbd"), fill=theme.MUTED)
+            self._rows.append((y, icon, text, 0))
+            y += px(self.ROW_H)
+        self._select(0)
+        sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
+        x = max(0, min(x_root, sw - w))
+        y = max(0, min(y_root, sh - h))
+        top.geometry(f"{w}x{h}+{x}+{y - px(4)}")
+        cv.bind("<Motion>", self._on_motion)
+        cv.bind("<ButtonRelease-1>", self._on_click)
+        top.bind("<ButtonPress>", self._on_press)
+        top.bind("<Up>", lambda e: self._select(self.index - 1))
+        top.bind("<Down>", lambda e: self._select(self.index + 1))
+        top.bind("<Return>", lambda e: self.invoke(self.index))
+        top.bind("<space>", lambda e: self.invoke(self.index))
+        top.bind("<Escape>", lambda e: self.close())
+        top.bind("<FocusOut>", lambda e: self.close() if e.widget is top else None)
+        for _g, _l, key, _c, _d in self.items:            # the shortcuts work in the menu too
+            seq = {"Enter": None, "Del": "<Delete>", "Ctrl+C": "<Control-c>"}.get(key, f"<KeyPress-{key.lower()}>")
+            if seq:
+                top.bind(seq, lambda e, i=self.labels.index(_l): self.invoke(i))
+        try:
+            top.attributes("-alpha", 0.0)
+        except tk.TclError:
+            pass
+        top.update_idletasks()
+        top.focus_force()
+        try:
+            top.grab_set()
+        except tk.TclError:
+            pass
+
+        def step(e: float) -> None:
+            if self.top is top:
+                try:
+                    top.attributes("-alpha", e)
+                except tk.TclError:
+                    pass
+                top.geometry(f"+{x}+{round(y - px(4) * (1 - e))}")
+
+        self._tween = motion.Tween(top, self.OPEN_MS, step)
+
+    def _select(self, idx: int) -> str:
+        if self._rows:
+            self.index = idx % len(self._rows)
+            self.canvas.coords(self._hl, self.ui.px(self.PAD), self._rows[self.index][0])
+        return "break"
+
+    def _row_at(self, y: float) -> Optional[int]:
+        for i, (top, *_rest) in enumerate(self._rows):
+            if top <= y < top + self.ui.px(self.ROW_H):
+                return i
+        return None
+
+    def _on_motion(self, e: tk.Event) -> None:
+        idx = self._row_at(e.y)
+        if idx is not None and idx != self.index:
+            self._select(idx)
+
+    def _on_click(self, e: tk.Event) -> None:
+        idx = self._row_at(e.y)
+        if idx is not None:
+            self.invoke(idx)
+
+    def _on_press(self, e: tk.Event) -> None:
+        top = self.top
+        if top is None:
+            return
+        inside = 0 <= e.x_root - top.winfo_rootx() < top.winfo_width() and \
+            0 <= e.y_root - top.winfo_rooty() < top.winfo_height()
+        if not inside:
+            self.close()
+
+    def invoke(self, idx: int) -> str:
+        if 0 <= idx < len(self.items):
+            command = self.items[idx][3]
+            self.close()
+            command()
+        return "break"
+
+    def close(self) -> None:
+        motion.stop(self._tween, finish=False)
+        top, self.top = self.top, None
+        if top is not None:
+            try:
+                top.grab_release()
+            except tk.TclError:
+                pass
+            try:
+                top.destroy()
+            except tk.TclError:
+                pass
+            if self.on_close is not None:
+                self.on_close()
+
+
 # --------------------------------------------------------------------------- segmented control
 
 class Segmented(tk.Canvas):
     """Row of flat choices in a thin frame; the selected one is raised, with a red underline."""
+
+    SLIDE_MS = 320
 
     def __init__(self, parent: tk.Misc, ui: Ui, options: Sequence[Tuple[int, str]], variable: tk.IntVar,
                  on_change: Callable[[int], None], width: int, height: int = 32,
@@ -490,7 +825,7 @@ class Segmented(tk.Canvas):
             self._texts.append(self.create_text(self._x(i) + self._seg_w / 2, self._ch / 2, text=label,
                                                 font=ui.font(font), fill=theme.MUTED))
         self._hover_idx: Optional[int] = None
-        self._anim: Optional[str] = None
+        self._anim: Optional[motion.Tween] = None
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
@@ -498,7 +833,7 @@ class Segmented(tk.Canvas):
         self.bind("<Right>", lambda e: self._step(1))
         self.bind("<FocusIn>", lambda e: self.itemconfigure(self._track, image=self._track_imgs[True]))
         self.bind("<FocusOut>", lambda e: self.itemconfigure(self._track, image=self._track_imgs[False]))
-        self.bind("<Destroy>", lambda e: cancel_after(self, self._anim), add="+")
+        self.bind("<Destroy>", lambda e: motion.stop(self._anim, finish=False), add="+")
         self.refresh(animate=False)
 
     def _x(self, i: int) -> float:
@@ -563,25 +898,15 @@ class Segmented(tk.Canvas):
         """Move the selection to the variable's current value."""
         target = self._x(self._selected_index())
         self._paint_texts()
-        if self._anim:
-            self.after_cancel(self._anim)
-            self._anim = None
+        motion.stop(self._anim, finish=False)
+        self._anim = None
         start = self.coords(self._pill)[0]
         if not animate or abs(start - target) < 1:
             self._place(target)
             return
-        steps = 7
-
-        def tick(i: int = 1) -> None:
-            t = i / steps
-            ease = 1 - (1 - t) ** 3
-            self._place(start + (target - start) * ease)
-            if i < steps:
-                self._anim = self.after(14, tick, i + 1)
-            else:
-                self._anim = None
-
-        tick()
+        # Slides with a small spring: a little past the new choice, then back onto it.
+        self._anim = motion.Tween(self, self.SLIDE_MS, lambda e: self._place(start + (target - start) * e),
+                                  ease=motion.spring)
 
 
 # --------------------------------------------------------------------------- toggle
@@ -978,25 +1303,120 @@ class NumberField(tk.Canvas):
 
 # --------------------------------------------------------------------------- read-outs
 
+class RollingNumber(tk.Canvas):
+    """A number in a large font whose digits roll like an odometer when it changes: each changed
+    digit leaves upwards while the new one comes in from below (the other way round when the
+    value goes down), one after the other, with a small overshoot. `text` is the value shown
+    once the roll is over."""
+
+    ROLL_MS = 380
+    STAGGER_MS = 25
+
+    def __init__(self, parent: tk.Misc, ui: Ui, text: str, font: str, fg: str, bg: str) -> None:
+        self.ui = ui
+        self._font_key, self._fg = font, fg
+        self._h = ui.linespace(font)
+        super().__init__(parent, width=max(1, ui.measure(text, font)), height=self._h, bg=bg,
+                         highlightthickness=0, bd=0)
+        self._text = text
+        self._items: List[int] = []
+        self._leaving: List[int] = []
+        self._tween: Optional[motion.Tween] = None
+        self._draw_still(text)
+        self.bind("<Destroy>", lambda e: motion.stop(self._tween, finish=False), add="+")
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @property
+    def rolling(self) -> bool:
+        return self._tween is not None and self._tween.running
+
+    def _xs(self, text: str) -> List[int]:
+        return [self.ui.measure(text[:i], self._font_key) for i in range(len(text))]
+
+    def _char(self, x: float, y: float, ch: str) -> int:
+        return self.create_text(x, y, text=ch, anchor="nw", fill=self._fg, font=self.ui.font(self._font_key))
+
+    def _draw_still(self, text: str) -> None:
+        self.delete("all")
+        self._leaving = []
+        self._items = [self._char(x, 0, ch) for x, ch in zip(self._xs(text), text)]
+        self.configure(width=max(1, self.ui.measure(text, self._font_key)))
+
+    @staticmethod
+    def _value(text: str) -> float:
+        digits = "".join(c for c in text if c.isdigit())
+        return float(digits) if digits else -1.0
+
+    def set(self, text: str, color: Optional[str] = None) -> None:
+        if color is not None and color != self._fg:
+            self._fg = color
+            for item in self._items:
+                self.itemconfigure(item, fill=color)
+        if text == self._text:
+            return
+        motion.stop(self._tween)                  # a roll still running: jump to its end first
+        old, self._text = self._text, text
+        h = self._h
+        up = self._value(text) >= self._value(old)
+        sign = -1.0 if up else 1.0                 # where the old digits go
+        xs = self._xs(text)
+        if len(old) == len(text):
+            changed = [i for i in range(len(text)) if old[i] != text[i]]
+            leaving = [self._items[i] for i in changed]
+        else:
+            changed = list(range(len(text)))
+            leaving = list(self._items)
+        entering = {i: self._char(xs[i], -sign * h, text[i]) for i in changed}
+        self._items = [entering[i] if i in entering else self._items[i] for i in range(len(text))]
+        self._leaving = leaving
+        self.configure(width=max(int(self.cget("width")), self.ui.measure(text, self._font_key)))
+        order_in = [entering[i] for i in changed]
+        n = max(len(order_in), len(leaving), 1)
+        total = self.ROLL_MS + self.STAGGER_MS * (n - 1)
+        roll, stagger = self.ROLL_MS / total, self.STAGGER_MS / total
+
+        def step(t: float) -> None:
+            for k, item in enumerate(leaving):
+                local = max(0.0, min(1.0, (t - k * stagger) / roll))
+                self.coords(item, self.coords(item)[0], round(sign * h * motion.ease_out_cubic(local)))
+            for k, item in enumerate(order_in):
+                local = max(0.0, min(1.0, (t - k * stagger) / roll))
+                self.coords(item, self.coords(item)[0], round(-sign * h * (1.0 - motion.ease_out_back(local, 1.2))))
+
+        def done() -> None:
+            for item in self._leaving:
+                self.delete(item)
+            self._leaving = []
+            self.configure(width=max(1, self.ui.measure(self._text, self._font_key)))
+
+        self._tween = motion.Tween(self, total, step, done=done, ease=lambda t: t)
+
+
 class StatusChip(tk.Canvas):
-    """Status LED and a short label in capitals (connection)."""
+    """Status icon (or LED) and a short label (connection)."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, text: str, dot: str, bg: str = theme.BG,
-                 font: str = "label", fg: str = theme.TEXT_2) -> None:
+                 font: str = "label", fg: str = theme.TEXT_2, glyph: Optional[Callable[..., Image]] = None) -> None:
         self.ui = ui
-        self._ch = ui.px(16)
+        self._ch = ui.px(18)
         self._font_key = font
         super().__init__(parent, width=ui.px(120), height=self._ch, bg=bg, highlightthickness=0, bd=0)
-        self._dot = self.create_image(ui.px(5), self._ch / 2, anchor="center")
-        self._txt = self.create_text(ui.px(15), self._ch / 2, anchor="w", text=text, fill=fg,
+        self._dot = self.create_image(ui.px(7), self._ch / 2, anchor="center")
+        self._txt = self.create_text(ui.px(19), self._ch / 2, anchor="w", text=text, fill=fg,
                                      font=ui.font(font))
         self._photo_ref: Optional[tk.PhotoImage] = None
-        self.set(text, dot)
+        self.set(text, dot, glyph)
 
-    def set(self, text: str, dot: str) -> None:
+    def set(self, text: str, dot: str, glyph: Optional[Callable[..., Image]] = None) -> None:
         ui = self.ui
-        self.configure(width=ui.px(17) + ui.measure(text, self._font_key))
-        self._photo_ref = led_image(ui, 10, 6, dot, glow=0.6 if dot != theme.MUTED else 0.0)
+        self.configure(width=ui.px(21) + ui.measure(text, self._font_key))
+        if glyph is not None:
+            self._photo_ref = ui.glyph(glyph, 14, dot)
+        else:
+            self._photo_ref = led_image(ui, 10, 6, dot, glow=0.6 if dot != theme.MUTED else 0.0)
         self.itemconfigure(self._dot, image=self._photo_ref)
         self.itemconfigure(self._txt, text=text)
 

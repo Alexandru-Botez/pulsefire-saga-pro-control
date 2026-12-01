@@ -8,13 +8,13 @@ from __future__ import annotations
 import tkinter as tk
 from typing import Callable, List, Optional, Sequence, Tuple
 
-from . import icons, theme
+from . import icons, motion, theme
 from ..battery_estimate import Estimate
 from ..device.protocol import ChargeStatus
 from ..version import __version__
-from .widgets import Button, StatusChip, Tooltip, Ui, led_image, make_label
+from .widgets import Button, GlyphMotion, StatusChip, Tooltip, Ui, led_image, make_label
 
-PAGES = ("PERFORMANCE", "LIGHTING", "BATTERY", "SETTINGS")
+PAGES = ("Performance", "Lighting", "Battery", "Settings")
 NAV_H = 36
 PAD = 14
 TILE_H = 66
@@ -24,23 +24,33 @@ BATTERY_ARROWS = {ChargeStatus.NOT_CHARGING: "▼", ChargeStatus.CHARGING: "▲"
 
 
 def short_connection(label: str) -> str:
-    """'Wired USB-C' -> 'WIRED USB-C', '2.4 GHz Wireless (Asleep)' -> '2.4 GHZ · ASLEEP'..."""
-    text = label.replace("Wireless", "").replace("(Asleep)", "· Asleep").replace("Not Connected", "Offline")
-    text = text.replace("Searching...", "Searching").replace("Connecting...", "Connecting")
-    return " ".join(text.split()).upper()
+    """'Wired USB-C' -> 'USB-C · wired', '2.4 GHz Wireless' -> '2.4 GHz · connected',
+    '2.4 GHz Wireless (Asleep)' -> '2.4 GHz · asleep', 'Not Connected' -> 'Not connected'..."""
+    if label.startswith("Wired"):
+        return label.replace("Wired", "").strip() + " · wired"
+    if "Wireless" in label:
+        base = label.replace("Wireless", "").replace("(Asleep)", "").strip()
+        return f"{base} · {'asleep' if '(Asleep)' in label else 'connected'}"
+    return {"Not Connected": "Not connected", "Searching...": "Searching", "Connecting...": "Connecting"}.get(
+        label, label)
+
+
+def connection_glyph(label: str):
+    """The connection chip's icon: a plug for the cable, radio waves otherwise."""
+    return icons.plug_glyph if label.startswith("Wired") else icons.signal_glyph
 
 
 def battery_times(charge: ChargeStatus, est: Optional[Estimate]) -> Tuple[str, ...]:
     """Line under the battery level, longest first (the tile shows the first that fits):
-    ('~3.5 D LEFT', '~3.5 D'), ('FULL IN ~25 MIN', '~25 MIN'), ('FULLY CHARGED', 'CHARGED')..."""
+    ('~3.5 d left', '~3.5 d'), ('Full in ~25 min', '~25 min'), ('Fully charged', 'Charged')..."""
     if est is None:
-        return (charge.label.upper(),)
+        return (charge.label,)
     if est.kind == "full":
-        return ("FULLY CHARGED", "CHARGED")
+        return ("Fully charged", "Charged")
     if est.seconds is None:
-        return ("CHARGING",) if est.kind == "to_full" else ("ESTIMATING", "--")
-    t = est.short().upper()
-    return (f"FULL IN {t}", t) if est.kind == "to_full" else (f"{t} LEFT", t)
+        return ("Charging",) if est.kind == "to_full" else ("Estimating", "--")
+    t = est.short()
+    return (f"Full in {t}", t) if est.kind == "to_full" else (f"{t} left", t)
 
 
 class NavItem(tk.Canvas):
@@ -57,14 +67,14 @@ class NavItem(tk.Canvas):
         self._hover = False
         self._focus = False
         self._bg = self.create_image(0, 0, anchor="nw")
-        self._icon = self.create_image(px(12), self._ch / 2, anchor="w")
-        self._text = self.create_text(px(38), self._ch / 2, anchor="w", text=label, font=ui.font("nav"))
-        self._led = self.create_image(self._cw - px(14), self._ch / 2, anchor="center")
-        self._led_ref: Optional[tk.PhotoImage] = None
+        self._icon = self.create_image(px(11), self._ch / 2, anchor="w")
+        self._text = self.create_text(px(39), self._ch / 2, anchor="w", text=label, font=ui.font("nav"))
+        self._motion = GlyphMotion(self, glyph, self._paint_icon)
         for seq in ("<Button-1>", "<KeyPress-space>", "<Return>"):
             self.bind(seq, lambda e: on_select(self.page_index))
-        self.bind("<Enter>", lambda e: self._set(hover=True))
-        self.bind("<Leave>", lambda e: self._set(hover=False))
+        self.bind("<Enter>", lambda e: (self._set(hover=True), self._motion.enter()))
+        self.bind("<Leave>", lambda e: (self._set(hover=False), self._motion.leave()))
+        self.bind("<Destroy>", lambda e: self._motion.cancel(), add="+")
         self.bind("<FocusIn>", lambda e: self._set(focus=True))
         self.bind("<FocusOut>", lambda e: self._set(focus=False))
         self._paint()
@@ -98,21 +108,21 @@ class NavItem(tk.Canvas):
         self.itemconfigure(self._bg, image=img)
         fg = "#FFFFFF" if self._selected else (theme.TEXT if self._hover else theme.MUTED)
         self.itemconfigure(self._text, fill=fg)
-        s = px(16)
-        color = theme.TEXT if self._selected else theme.MUTED
-        glyph = self._glyph
-        self.itemconfigure(self._icon, image=ui.gfx_image(("nav", glyph.__name__, s, color), lambda: glyph(s, color)))
-        if self._selected:
-            self._led_ref = led_image(ui, 14, 6, theme.ACCENT, glow=0.8)
-            self.itemconfigure(self._led, image=self._led_ref)
-        else:
-            self.itemconfigure(self._led, image="")
+        self._paint_icon()
+
+    def _paint_icon(self) -> None:
+        """The page's line icon; the selected page's gets a red dot at its corner."""
+        color = theme.TEXT if (self._selected or self._hover) else theme.MUTED
+        dot = theme.ACCENT if self._selected else None
+        self.itemconfigure(self._icon, image=self.ui.glyph(self._glyph, 18, color, self._motion.t, dot))
 
 
 class MiniTile(tk.Canvas):
-    """BATT / DPI read-out at the top of the sidebar: label, value (with an arrow) and a line under it."""
+    """Battery / DPI read-out at the top of the sidebar: icon and label, the value (with an arrow
+    or the stage LED after it) and a line under it."""
 
-    def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = TILE_H) -> None:
+    def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = TILE_H,
+                 glyph=None) -> None:
         self.ui = ui
         px = ui.px
         w, h = px(width), px(height)
@@ -120,15 +130,29 @@ class MiniTile(tk.Canvas):
         self.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, px(6), theme.SURFACE, theme.SIDEBAR,
                                                             theme.BORDER, max(1, px(1))))
         self._room = w - px(17)                 # for the line under the value: 10 px left, 7 right
-        self._led = self.create_image(px(14), px(15), anchor="center")
-        self._label = self.create_text(px(10), px(15), anchor="w", text=label, font=ui.font("label"),
-                                       fill=theme.MUTED)
+        self._glyph = glyph
+        self._motion = GlyphMotion(self, glyph, self._paint_icon)
+        self._icon = self.create_image(px(9), px(15), anchor="w")
+        self._label = self.create_text(px(27) if glyph else px(10), px(15), anchor="w", text=label,
+                                       font=ui.font("label"), fill=theme.MUTED)
         self._value = self.create_text(px(10), px(34), anchor="w", text="--", font=ui.font("stat"),
                                        fill=theme.MUTED)
         self._arrow = self.create_text(px(10), px(35), anchor="w", text="", font=ui.font("mono"))
+        self._led = self.create_image(px(10), px(35), anchor="center")
         self._sub = self.create_text(px(10), px(53), anchor="w", text="", font=ui.font("label"),
                                      fill=theme.TEXT_2)
         self._led_ref: Optional[tk.PhotoImage] = None
+        self._led_color: Optional[str] = None
+        self._breath = -1.0
+        self._bob = 0
+        self.bind("<Enter>", lambda e: self._motion.enter())
+        self.bind("<Leave>", lambda e: self._motion.leave())
+        self.bind("<Destroy>", lambda e: self._motion.cancel(), add="+")
+        self._paint_icon()
+
+    def _paint_icon(self) -> None:
+        if self._glyph is not None:
+            self.itemconfigure(self._icon, image=self.ui.glyph(self._glyph, 14, theme.MUTED, self._motion.t))
 
     def set(self, value: str, color: str = theme.TEXT, led: Optional[str] = None, arrow: str = "",
             sub: Sequence[str] = ()) -> None:
@@ -136,17 +160,36 @@ class MiniTile(tk.Canvas):
         px = self.ui.px
         self.itemconfigure(self._value, text=value, fill=color)
         box = self.bbox(self._value)
-        self.coords(self._arrow, (box[2] if box else px(40)) + px(5), px(35))
+        right = box[2] if box else px(40)
+        self.coords(self._arrow, right + px(5), px(35) + self._bob)
         self.itemconfigure(self._arrow, text=arrow, fill=color)
+        self.coords(self._led, right + px(10), px(35))
         self.itemconfigure(self._sub, text=self._fit(sub))
-        if led:
-            self._led_ref = led_image(self.ui, 12, 6, led, glow=0.8)
-            self.itemconfigure(self._led, image=self._led_ref)
-            self.coords(self._label, px(22), px(15))
+        self._led_color = led
+        self._breath = -1.0
+        self._paint_led(1.0)
+
+    def _paint_led(self, level: float) -> None:
+        if self._led_color:
+            if level != self._breath:
+                self._breath = level
+                self._led_ref = led_image(self.ui, 14, 6, self._led_color, glow=0.35 + 0.65 * level)
+                self.itemconfigure(self._led, image=self._led_ref)
         else:
             self._led_ref = None
             self.itemconfigure(self._led, image="")
-            self.coords(self._label, px(10), px(15))
+
+    def tick(self, now: float) -> None:
+        """Ambient clock (window shown): the stage LED breathes, the battery arrow bobs."""
+        if self._led_color:
+            self._paint_led(motion.breathe(now))
+        if self.itemcget(self._arrow, "text"):
+            # charging: the arrow goes up and comes back; on battery: down
+            offset = motion.bob(now) * (-1 if self.itemcget(self._arrow, "text") == "▲" else 1)
+            if offset != self._bob:
+                x, y = self.coords(self._arrow)
+                self.coords(self._arrow, x, y - self._bob + offset)
+                self._bob = offset
 
     def _fit(self, options: Sequence[str]) -> str:
         measure = self.ui.measure
@@ -190,18 +233,18 @@ class Sidebar:
             tk.Label(head, image=mouse_photo, bg=theme.SIDEBAR, bd=0).pack(side="left")
         names = tk.Frame(head, bg=theme.SIDEBAR)
         names.pack(side="left", padx=(px(10), 0))
-        make_label(names, ui, "PULSEFIRE", "label", theme.MUTED, theme.SIDEBAR).pack(anchor="w")
+        make_label(names, ui, "Pulsefire", "label", theme.MUTED, theme.SIDEBAR).pack(anchor="w")
         make_label(names, ui, "Saga Pro", "title", theme.TEXT, theme.SIDEBAR).pack(anchor="w")
-        self.conn_chip = StatusChip(box, ui, "CONNECTING", theme.MUTED, bg=theme.SIDEBAR)
+        self.conn_chip = StatusChip(box, ui, "Connecting", theme.MUTED, bg=theme.SIDEBAR, glyph=icons.signal_glyph)
         self.conn_chip.pack(anchor="w", pady=(px(10), 0))
 
         # Battery and DPI at a glance
         tiles = tk.Frame(box, bg=theme.SIDEBAR)
         tiles.pack(fill="x", pady=(px(12), 0))
         tw = (inner - 6) // 2
-        self.batt_tile = MiniTile(tiles, ui, "BATT", tw)
+        self.batt_tile = MiniTile(tiles, ui, "Battery", tw, glyph=icons.battery_line_glyph)
         self.batt_tile.pack(side="left")
-        self.dpi_tile = MiniTile(tiles, ui, "DPI", inner - 6 - tw)
+        self.dpi_tile = MiniTile(tiles, ui, "DPI", inner - 6 - tw, glyph=icons.target_line_glyph)
         self.dpi_tile.pack(side="right")
 
         # Pages
@@ -216,8 +259,8 @@ class Sidebar:
         # Refresh and version at the bottom
         foot = tk.Frame(box, bg=theme.SIDEBAR)
         foot.pack(side="bottom", fill="x")
-        self.refresh_btn = Button(foot, ui, ui.icon("refresh"), on_refresh, variant="icon", width=30, height=30,
-                                  radius=6, bg=theme.SIDEBAR)
+        self.refresh_btn = Button(foot, ui, "Refresh", on_refresh, variant="chip", width=86, height=30,
+                                  radius=6, bg=theme.SIDEBAR, icon=icons.refresh_glyph, icon_size=15, icon_gap=6)
         self.refresh_btn.pack(side="left")
         Tooltip(self.refresh_btn, ui, lambda: "Read the mouse again")
         make_label(foot, ui, f"v{__version__}", "label", theme.MUTED, theme.SIDEBAR).pack(side="right")
@@ -227,10 +270,17 @@ class Sidebar:
             item.set_selected(item.page_index == page)
 
     def set_connection(self, label: str, dot: str) -> None:
-        self.conn_chip.set(short_connection(label), dot)
+        self.conn_chip.set(short_connection(label), dot, connection_glyph(label))
+
+    def tick(self, now: float) -> None:
+        """Ambient clock: see MiniTile.tick."""
+        self.batt_tile.tick(now)
+        self.dpi_tile.tick(now)
 
     def set_battery(self, text: str, color: str, arrow: str = "", times: Sequence[str] = ()) -> None:
         self.batt_tile.set(text, color, arrow=arrow, sub=times)
 
-    def set_dpi(self, text: str, led: Optional[str], stage: str = "") -> None:
-        self.dpi_tile.set(text, theme.TEXT if led else theme.MUTED, led, sub=(stage,))
+    def set_dpi(self, text: str, led: Optional[str], stage: Sequence[str] = ()) -> None:
+        """`stage`: the line under the value, longest first ("Stage 2 of 5", "Stage 2")."""
+        self.dpi_tile.set(text, theme.TEXT if led else theme.MUTED, led,
+                          sub=(stage,) if isinstance(stage, str) else tuple(stage))

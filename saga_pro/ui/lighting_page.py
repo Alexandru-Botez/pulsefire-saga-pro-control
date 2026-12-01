@@ -1,6 +1,6 @@
 """
 "Lighting" page of the settings window: on/off, brightness and presets on the left; an animated
-preview of the mouse's scroll-wheel LED and the effect editor on the right; Apply live / Save to
+preview of the mouse's scroll-wheel LED and the effect editor on the right; Apply now / Save to
 mouse in the page's title row.
 
 The page edits the LightingConfig in place and reports every change to its controller
@@ -94,7 +94,7 @@ class EffectTiles(tk.Canvas):
             r, c = divmod(i, self.COLS)
             x, y = px(c * (self._tw + self.GAP)), px(r * (self._th + self.GAP))
             bg = self.create_image(x, y, anchor="nw")
-            txt = self.create_text(x + px(self._tw) / 2, y + px(14), text=eff.name.upper(), font=ui.font("chip"),
+            txt = self.create_text(x + px(self._tw) / 2, y + px(14), text=eff.name, font=ui.font("chip"),
                                    fill=theme.TEXT_3)
             strip = self.create_image(x + px(12), y + px(self._th - 9), anchor="nw")
             self._tiles[eff.key] = (bg, txt, strip, x, y)
@@ -342,7 +342,7 @@ class ColorEditor(tk.Canvas):
         self._picking = tag
         self.redraw()
         mode = p.spec.colors
-        title = "GRADIENT COLOR" if mode == "gradient" else (f"COLOR {index + 1}" if mode == "two" else "LED COLOR")
+        title = "Gradient color" if mode == "gradient" else (f"Color {index + 1}" if mode == "two" else "LED color")
         open_color_popover(self, self.ui, current, on_change, self._item_box(tag), title=title,
                            recents=self._recents, on_close=on_close)
 
@@ -582,7 +582,7 @@ class LedPreview(tk.Canvas):
             self._orb = self.create_oval(pad, cy - px(22), pad + px(44), cy + px(22), fill="#000000",
                                          outline=theme.BORDER_STRONG)
             text_x = pad + px(62)
-        self._caption = self.create_text(text_x, px(20), text="LIVE PREVIEW", font=ui.font("label"),
+        self._caption = self.create_text(text_x, px(20), text="Live preview", font=ui.font("label"),
                                          fill=theme.TEXT_2, anchor="w")
         self._sub = self.create_text(text_x, px(38), text="", font=ui.font("tiny"), fill=theme.MUTED,
                                      anchor="w")
@@ -694,16 +694,17 @@ class LightingPage:
         self._brightness_dragging = False
         self._smooth_toggle: Optional[Toggle] = None
 
-        # ---- title row: page name, Apply live / Save to mouse
+        # ---- title row: page name, Apply now / Save to mouse
         title = tk.Frame(self.frame, bg=theme.BG, height=px(self.TITLE_H))
         title.pack(fill="x")
         title.pack_propagate(False)
         make_label(title, ui, "Lighting", "page_title", theme.TEXT, theme.BG).pack(side="left")
-        self.save_btn = Button(title, ui, "SAVE TO MOUSE", lambda: self.ctl.lighting_apply(save=True),
-                               variant="primary", width=170, height=32, icon=icons.chip_glyph)
+        self.save_btn = Button(title, ui, "Save to mouse", lambda: self.ctl.lighting_apply(save=True),
+                               variant="primary", width=160, height=32, icon=icons.chip_line_glyph)
         self.save_btn.pack(side="right")
-        self.apply_btn = Button(title, ui, "APPLY LIVE", lambda: self.ctl.lighting_apply(save=False),
-                                variant="secondary", width=112, height=32)
+        self.apply_btn = Button(title, ui, "Apply now", lambda: self.ctl.lighting_apply(save=False),
+                                variant="secondary", width=116, height=32, icon=icons.bolt_glyph, icon_size=14,
+                                icon_gap=7)
         self.apply_btn.pack(side="right", padx=(0, px(8)))
         # Why a button is (not) available; the controller keeps these current (set_actions).
         self._tips = {"apply": "", "save": ""}
@@ -722,19 +723,19 @@ class LightingPage:
         self.left_card.pack(side="left", anchor="n")
         hdr = tk.Frame(self.left_box, bg=theme.SURFACE)
         hdr.pack(fill="x")
-        make_label(hdr, ui, "LIGHTS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(hdr, ui, "Lights", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         Toggle(hdr, ui, self.enabled_var, self._on_enabled, bg=theme.SURFACE).pack(side="right")
         row = tk.Frame(self.left_box, bg=theme.SURFACE)
         row.pack(fill="x", pady=(px(14), 0))
-        make_label(row, ui, "BRIGHTNESS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(row, ui, "Brightness", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         self.bri_label = make_label(row, ui, f"{cfg.brightness}%", "mono", theme.TEXT, theme.SURFACE)
         self.bri_label.pack(side="right")
         self.bri_slider = Slider(self.left_box, ui, 0, 100, 5, cfg.brightness, self._on_brightness, width=inner_l)
         self.bri_slider.pack(anchor="w", pady=(px(6), 0))
         phdr = tk.Frame(self.left_box, bg=theme.SURFACE)
         phdr.pack(fill="x", pady=(px(16), px(6)))
-        make_label(phdr, ui, "PRESETS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        Button(phdr, ui, f"{ui.icon('add')} NEW", self.new_preset, variant="chip", width=60, height=24, radius=4,
+        make_label(phdr, ui, "Presets", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        Button(phdr, ui, f"{ui.icon('add')} New", self.new_preset, variant="chip", width=60, height=24, radius=4,
                bg=theme.SURFACE).pack(side="right")
         self.preset_list = PresetList(self.left_box, ui, inner_l, self)
         self.preset_list.pack(fill="both", expand=True)
@@ -747,7 +748,7 @@ class LightingPage:
         self.preview = LedPreview(self.right_box, ui, inner_r, 92, mouse_photo)
         self.preview.pack(anchor="w")
         on_mouse = tk.Frame(self.preview, bg=theme.BG)
-        lbl = make_label(on_mouse, ui, "ON THE MOUSE", "label", theme.TEXT_2, theme.BG, cursor="hand2")
+        lbl = make_label(on_mouse, ui, "On the mouse", "label", theme.TEXT_2, theme.BG, cursor="hand2")
         lbl.pack(side="left", padx=(0, px(8)))
         lbl.bind("<Button-1>", lambda e: (self.preview_var.set(not self.preview_var.get()), self._on_preview_toggle()))
         Toggle(on_mouse, ui, self.preview_var, self._on_preview_toggle, width=26, height=14, bg=theme.BG).pack(side="left")
@@ -757,26 +758,26 @@ class LightingPage:
         self._mouse_photo = mouse_photo
 
         editor = self.right_box
-        make_label(editor, ui, "EFFECT", "label", theme.MUTED, theme.SURFACE).pack(anchor="w", pady=(px(12), 0))
+        make_label(editor, ui, "Effect", "label", theme.MUTED, theme.SURFACE).pack(anchor="w", pady=(px(12), 0))
         self.tiles = EffectTiles(editor, ui, inner_r, self._on_effect)
         self.tiles.pack(anchor="w", pady=(px(6), 0))
         chdr = tk.Frame(editor, bg=theme.SURFACE, height=px(20), width=px(inner_r))
         chdr.pack(fill="x", pady=(px(10), px(4)))
         chdr.pack_propagate(False)
-        make_label(chdr, ui, "COLORS", "label", theme.MUTED, theme.SURFACE).pack(side="left")
+        make_label(chdr, ui, "Colors", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         self.smooth_var = tk.BooleanVar(value=True)
         self.smooth_box = tk.Frame(chdr, bg=theme.SURFACE)
         self._smooth_toggle = Toggle(self.smooth_box, ui, self.smooth_var, self._on_smooth, width=26, height=14,
                                      bg=theme.SURFACE)
         self._smooth_toggle.pack(side="right")
-        make_label(self.smooth_box, ui, "SMOOTH BLEND", "label", theme.TEXT_2, theme.SURFACE).pack(
+        make_label(self.smooth_box, ui, "Smooth blend", "label", theme.TEXT_2, theme.SURFACE).pack(
             side="right", padx=(0, px(8)))
         self.colors = ColorEditor(editor, ui, inner_r, self._on_colors, recents=cfg.recent_colors,
                                   on_recents=lambda: self.ctl.lighting_changed("recents"))
         self.colors.pack(anchor="w")
         shdr = tk.Frame(editor, bg=theme.SURFACE)
         shdr.pack(fill="x", pady=(px(8), 0))
-        self.speed_title = make_label(shdr, ui, "SPEED", "label", theme.MUTED, theme.SURFACE)
+        self.speed_title = make_label(shdr, ui, "Speed", "label", theme.MUTED, theme.SURFACE)
         self.speed_title.pack(side="left")
         self.speed_label = make_label(shdr, ui, "", "mono", theme.TEXT, theme.SURFACE)
         self.speed_label.pack(side="right")
@@ -833,11 +834,11 @@ class LightingPage:
 
     def _update_caption(self) -> None:
         if not self.enabled_var.get():
-            self.preview.set_caption("LIGHTS OFF", "Switch Lights on to edit the effect.")
+            self.preview.set_caption("Lights off", "Switch Lights on to edit the effect.")
         elif self.preview_var.get():
-            self.preview.set_caption("LIVE PREVIEW", "Shown on the mouse too while this page is open.")
+            self.preview.set_caption("Live preview", "Shown on the mouse too while this page is open.")
         else:
-            self.preview.set_caption("PREVIEW", "Apply live or Save to mouse to see it on the mouse.")
+            self.preview.set_caption("Preview", "Apply now or Save to mouse to see it on the mouse.")
 
     def _changed(self, preset: Preset, restart_clock: bool = False) -> None:
         self.cfg.replace(preset)
@@ -862,7 +863,7 @@ class LightingPage:
             self.bri_label.configure(text=f"{brightness}%")
 
     def set_actions(self, apply_enabled: bool, save_enabled: bool, apply_tip: str = "", save_tip: str = "") -> None:
-        """Enable Apply live / Save to mouse only when they would change something."""
+        """Enable Apply now / Save to mouse only when they would change something."""
         self.apply_btn.set_enabled(apply_enabled)
         self.save_btn.set_enabled(save_enabled)
         self._tips["apply"], self._tips["save"] = apply_tip, save_tip

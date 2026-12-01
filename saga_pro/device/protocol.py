@@ -101,7 +101,7 @@ class ChargeStatus(IntEnum):
             ChargeStatus.NOT_CHARGING: "Discharging",
             ChargeStatus.CHARGING: "Charging",
             ChargeStatus.FULLY_CHARGED: "Full",
-            ChargeStatus.CHARGER_ERROR: "Charger Error",
+            ChargeStatus.CHARGER_ERROR: "Charger error",
             ChargeStatus.UNKNOWN: "Unknown",
         }[self]
 
