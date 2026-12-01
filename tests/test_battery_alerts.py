@@ -56,6 +56,21 @@ class LowBatteryTests(unittest.TestCase):
     def test_charging_at_a_low_level_does_not_fire(self):
         self.assertEqual(kinds(BatteryAlerts(), [(5, C), (6, C)]), [])
 
+    def test_a_restart_does_not_repeat_it(self):
+        # the history says this discharge already went down to 10 %: shown before the restart
+        self.assertEqual(kinds(BatteryAlerts(discharge_min=10), [(10, D), (9, D), (8, D)]), [])
+        # ...but a charge, or going well above, starts over
+        got = kinds(BatteryAlerts(discharge_min=10), [(10, D), (40, C), (11, D), (10, D)])
+        self.assertEqual(got, [("low", 10)])
+        got = kinds(BatteryAlerts(discharge_min=9), [(30, D), (10, D)])         # charged while closed
+        self.assertEqual(got, [("low", 10)])
+
+    def test_reached_the_level_only_now(self):
+        got = kinds(BatteryAlerts(discharge_min=12), [(11, D), (10, D)])
+        self.assertEqual(got, [("low", 10)])
+        got = kinds(BatteryAlerts(discharge_min=10), [(5, D)], low=5)          # a lower level chosen
+        self.assertEqual(got, [("low", 5)])
+
 
 class FullChargeTests(unittest.TestCase):
     def test_fires_when_charging_ends(self):

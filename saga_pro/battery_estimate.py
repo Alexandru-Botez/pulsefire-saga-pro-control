@@ -220,6 +220,15 @@ class BatteryHistory:
 
     # ---- history, for the Battery page ------------------------------------------------
 
+    def discharge_min(self) -> Optional[int]:
+        """Lowest level of the discharge the history ends with (None if it ends otherwise)."""
+        low = None
+        for e in reversed(self.entries()):
+            if e[2] != DISCHARGING:
+                break
+            low = e[1] if low is None else min(low, e[1])
+        return low
+
     def entries(self) -> List[list]:
         with self._lock:
             return [list(e) for e in self._entries]

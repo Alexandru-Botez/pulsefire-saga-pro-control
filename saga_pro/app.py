@@ -290,7 +290,8 @@ class SagaProApp:
         self.battery_history = BatteryHistory()
         # Low-battery / fully-charged notifications (battery_alerts.py), chosen in settings.json
         self.settings = Settings()
-        self.battery_alerts = BatteryAlerts()
+        # Seeded from the history, so a restart does not repeat a low-battery alert already shown.
+        self.battery_alerts = BatteryAlerts(self.battery_history.discharge_min())
         # Double-click filter: a small process of its own with a mouse hook (click_filter.py)
         self.click_filter = ClickFilterProcess(
             on_ready=lambda: self._call_soon(self._click_filter_ready),

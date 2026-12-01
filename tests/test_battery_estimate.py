@@ -74,6 +74,14 @@ class BatteryEstimateTests(unittest.TestCase):
         with open(self.path, encoding="utf-8") as f:
             self.assertEqual(len(json.load(f)["entries"]), 11)     # one line per change only
 
+    def test_lowest_level_of_the_discharge_going_on(self):
+        self.assertIsNone(self.hist.discharge_min())
+        self.feed.run(20, 9, 0.5 * H, D)
+        self.feed.run(10, 30, 60, C)                                # a charge...
+        self.assertIsNone(B.BatteryHistory(self.path).discharge_min())
+        self.feed.run(30, 22, 0.5 * H, D)                           # ...then this discharge
+        self.assertEqual(B.BatteryHistory(self.path).discharge_min(), 22)   # read back by the next run
+
     def test_time_to_full_from_this_charge(self):
         self.assertIsNone(self.hist.estimate(40, C, now=T0).seconds)        # just plugged in
         self.feed.run(40, 45, 60, C)                                # 1 min per %
