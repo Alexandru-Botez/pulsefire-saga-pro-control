@@ -236,6 +236,8 @@ class WindowPagesTests(unittest.TestCase):
         self.assertFalse(app.save_btn.enabled)
 
     def test_ambient_clock_sleeps_with_the_window(self):
+        motion.set_animations(True)             # whatever Windows' Animation effects say on this PC
+        self.addCleanup(motion.set_animations, None)
         app = self.start(FakeMouse())
         self.assertFalse(app.ambient.running)
         app.show_window(refresh=False)
@@ -243,6 +245,11 @@ class WindowPagesTests(unittest.TestCase):
         self.assertTrue(app.ambient.running)
         app.hide_window()
         self.assertFalse(app.ambient.running)
+        motion.set_animations(False)            # Animation effects off: no breathing at all
+        app.show_window(refresh=False)
+        pump(app.root, 0.3)
+        self.assertFalse(app.ambient.running)
+        app.hide_window()
 
     def test_polling_interval(self):
         app = self.start(FakeMouse())
