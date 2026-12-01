@@ -6,6 +6,8 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-01
+
 ### Added
 - **Double-click filter** for a worn switch that sometimes clicks twice when pressed once: a second press less than 20 ms after the release, faster than any finger, is dropped. Off by default; switch it on on the Settings page, in the tray panel or in the tray menu. Works for every mouse on the PC; the Settings page and the tray panel count the double clicks it blocked.
 - **Battery page**: the level now, time left (or to full), average drain per day and the last full charge; a chart of the level over the last 7, 14 or 30 days (charging shown in blue); the last charges, how long each took and how long it lasted; and the battery notifications.
@@ -68,7 +70,8 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/tag/v1.0.0
