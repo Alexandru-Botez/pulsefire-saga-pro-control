@@ -692,6 +692,30 @@ class AppTests(unittest.TestCase):
         self.assertEqual(app.dpi_overlay.shown, (0, 400))
         self.wait_idle(app)
 
+    def test_quick_tray_clicks_collapse_into_one_save(self):
+        mouse = FakeMouse()
+        app = self.start(mouse)
+        self.offscreen_overlay(app)
+        self.wait_idle(app)
+        gate = threading.Event()
+        write = mouse.write_dpi_table
+
+        def slow_write(table, save_to_onboard=True):      # the mouse busy saving to its memory
+            gate.wait(5)
+            return write(table, save_to_onboard)
+
+        mouse.write_dpi_table = slow_write
+        before = mouse.writes.count(("dpi", True))
+        app.quick_set_dpi_stage(1)                        # being written...
+        app.quick_set_dpi_stage(2)                        # ...these wait, and only the last
+        app.quick_set_polling(500)                        # one is written (keeping stage 3)
+        app.quick_set_dpi_stage(3)
+        gate.set()
+        self.wait_idle(app)
+        self.assertEqual(mouse.writes.count(("dpi", True)) - before, 2)
+        self.assertEqual((mouse.table.active_stage, mouse.table.polling_rate), (3, 500))
+        self.assertEqual(app.dpi_table.active_stage, 3)
+
     def test_on_screen_dpi_can_be_switched_off(self):
         app = self.start(FakeMouse())
         self.offscreen_overlay(app)

@@ -301,6 +301,12 @@ class SagaProApp:
         self._filter_proc_blocked = 0     # ...as counted by the filter process running now
         self._filter_restarts = 0
         self._dpi_writing = False
+        # One DPI writer at a time: a table asked for while it works waits in _dpi_next, and
+        # only the newest one is written (quick clicks in the tray panel collapse into one).
+        self._dpi_lock = threading.Lock()
+        self._dpi_busy = False
+        self._dpi_next: Optional[Tuple[DpiTable, bool]] = None
+        self._dpi_target: Optional[DpiTable] = None     # newest table asked for, until written
         self._ui_loaded_src: Optional[str] = None   # DPI table last loaded into the rows...
         self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
         self._light_live = self.memory.get("lighting_live")
@@ -1422,27 +1428,50 @@ class SagaProApp:
 
     def _start_dpi_write(self, table: DpiTable, save_onboard: bool) -> None:
         self._dpi_writing = True
+        self._dpi_target = table
         self._update_actions()
+        with self._dpi_lock:
+            if self._dpi_busy:
+                self._dpi_next = (table, save_onboard)       # replaces any older one still waiting
+                return
+            self._dpi_busy = True
         threading.Thread(target=self._write_worker, args=(table, save_onboard), daemon=True).start()
 
+    def _latest_table(self) -> Optional[DpiTable]:
+        """The table the mouse will have: the newest one asked for while a write is under way,
+        so a quick choice made meanwhile builds on it instead of undoing it."""
+        with self.state_lock:
+            table = self.dpi_table
+        return self._dpi_target if self._dpi_writing and self._dpi_target is not None else table
+
     def _write_worker(self, table: DpiTable, save_onboard: bool) -> None:
-        try:
-            confirmed = self.device.write_dpi_table(table, save_to_onboard=save_onboard)
-            with self.state_lock:
-                self.dpi_table = confirmed
-            note = ""
-            if confirmed.polling_rate != table.polling_rate:
-                note = f" (mouse capped polling to {confirmed.polling_rate} Hz in this mode)"
-            prefix = "Saved to mouse" if save_onboard else "Applied"
-            msg = f"{prefix} · {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
-            diagnostics.log(msg)
-            self._call_soon(lambda: self._after_write_ok(msg, confirmed, save_onboard))
-        except Exception as exc:
-            diagnostics.log(f"DPI {'save' if save_onboard else 'apply'} failed: {exc!r}")
-            self._call_soon(lambda e=str(exc): self._after_write_failed(e))
+        while True:
+            try:
+                confirmed = self.device.write_dpi_table(table, save_to_onboard=save_onboard)
+                with self.state_lock:
+                    self.dpi_table = confirmed
+                note = ""
+                if confirmed.polling_rate != table.polling_rate:
+                    note = f" (mouse capped polling to {confirmed.polling_rate} Hz in this mode)"
+                prefix = "Saved to mouse" if save_onboard else "Applied"
+                msg = f"{prefix} · {confirmed.active_dpi} DPI · {confirmed.polling_rate} Hz{note}"
+                diagnostics.log(msg)
+                done = (lambda m=msg, c=confirmed, s=save_onboard: self._after_write_ok(m, c, s))
+            except Exception as exc:
+                diagnostics.log(f"DPI {'save' if save_onboard else 'apply'} failed: {exc!r}")
+                done = (lambda e=str(exc): self._after_write_failed(e))
+            with self._dpi_lock:
+                nxt, self._dpi_next = self._dpi_next, None
+                if nxt is None:
+                    self._dpi_busy = False
+            if nxt is None:
+                self._call_soon(done)
+                return
+            table, save_onboard = nxt                       # a newer choice came in: write that
 
     def _after_write_ok(self, msg: str, confirmed: DpiTable, saved: bool) -> None:
         self._dpi_writing = False
+        self._dpi_target = None
         if saved:
             self.memory.set("dpi_saved", table_fingerprint(confirmed))
         self._sync_ui_from_state(silent=False)
@@ -1451,12 +1480,12 @@ class SagaProApp:
 
     def _after_write_failed(self, err: str) -> None:
         self._dpi_writing = False
+        self._dpi_target = None
         self._update_actions()
         self._set_status(f"Write failed: {err}", kind="error")
 
     def quick_set_dpi_stage(self, stage_idx: int) -> None:
-        with self.state_lock:
-            table = self.dpi_table
+        table = self._latest_table()
         if table is None:
             self.refresh_async()
             return
@@ -1468,8 +1497,7 @@ class SagaProApp:
             self._show_dpi_overlay(stage_idx)
 
     def quick_set_polling(self, rate: int) -> None:
-        with self.state_lock:
-            table = self.dpi_table
+        table = self._latest_table()
         if table is None:
             self.refresh_async()
             return

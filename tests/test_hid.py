@@ -157,6 +157,34 @@ class LinkWatcherTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows only")
+class WriteRetryTests(unittest.TestCase):
+    """A write the mouse did not answer (busy saving, or the 2.4 GHz link re-syncing) is sent again."""
+
+    def run_write(self, replies):
+        """How many times the command was sent, and the error it ended with (or None)."""
+        dev = H.SagaProDevice()
+        with mock.patch.object(dev, "_execute", side_effect=replies) as execute,                 mock.patch.object(H.time, "sleep"):
+            try:
+                dev._execute_retrying((0x32, 0x01), b"table")
+                error = None
+            except H.HidError as exc:
+                error = exc
+        return execute.call_count, error
+
+    def test_a_missed_ack_is_sent_again(self):
+        self.assertEqual(self.run_write([H.NoReplyError("no ACK"), None]), (2, None))
+
+    def test_gives_up_after_three_tries(self):
+        calls, error = self.run_write([H.NoReplyError("no ACK")] * 3)
+        self.assertEqual(calls, 3)
+        self.assertIsInstance(error, H.NoReplyError)
+
+    def test_a_rejected_command_is_not_sent_again(self):
+        calls, error = self.run_write([H.HidError("rejected"), None])
+        self.assertEqual(calls, 1)
+        self.assertNotIsInstance(error, H.NoReplyError)
+
+
 class SharedHandleTests(unittest.TestCase):
     """Both handles let other programs open the mouse too (no exclusive access)."""
 

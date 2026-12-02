@@ -8,6 +8,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ### Fixed
 - The low-battery notification came again each time the app was restarted (or Windows started it) during the same discharge. The app now reads its battery history at start: if the battery already reached your level since the last charge, the notification was shown then and stays quiet.
+- Picking DPI stages quickly in the tray panel could lag and end with "DPI save failed: No ACK for command 32 01": each click saved the whole table to the mouse's memory, one after the other, and the busy mouse stopped answering. Now quick clicks collapse into one save of the last choice, and a write the mouse misses is sent again (up to 3 times).
 
 ## [1.4.0] - 2026-12-02
 

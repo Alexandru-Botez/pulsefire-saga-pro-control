@@ -296,6 +296,10 @@ def find_saga_pro() -> Optional[DetectedDevice]:
     return candidates[0]
 
 
+WRITE_ATTEMPTS = 3          # a DPI write the mouse did not answer is sent again...
+WRITE_RETRY_S = 0.25        # ...after this pause
+
+
 class SagaProDevice:
     """Thread-safe HID client for HyperX Pulsefire Saga Pro."""
 
@@ -478,12 +482,29 @@ class SagaProDevice:
     def write_dpi_table(self, table: DpiTable, save_to_onboard: bool = True) -> DpiTable:
         """Write DPI stages and polling rate to live slot (0) and optionally onboard memory (1), then verify."""
         with self._lock:
-            self._execute(Command.DPI_TABLE_WRITE, encode_dpi_table(table, LIVE_SLOT))
+            self._execute_retrying(Command.DPI_TABLE_WRITE, encode_dpi_table(table, LIVE_SLOT))
             if save_to_onboard:
                 time.sleep(0.03)
-                self._execute(Command.DPI_TABLE_WRITE, encode_dpi_table(table, SAVED_SLOT))
+                # Writing its memory keeps the mouse busy for a moment: give the ACK more time.
+                self._execute_retrying(Command.DPI_TABLE_WRITE, encode_dpi_table(table, SAVED_SLOT),
+                                       timeout_s=1.0)
             time.sleep(0.04)
             return self.read_dpi_table(LIVE_SLOT)
+
+    def _execute_retrying(self, cmd: Tuple[int, int], packet: bytes, timeout_s: float = 0.6,
+                          attempts: int = WRITE_ATTEMPTS) -> None:
+        """_execute, sent again when the mouse did not answer: right after a save to its memory,
+        or while the 2.4 GHz link re-syncs, it can miss a command. Writing the same table twice
+        is harmless. A command the mouse rejects is not retried."""
+        with self._lock:
+            for attempt in range(attempts):
+                try:
+                    self._execute(cmd, packet, timeout_s)
+                    return
+                except NoReplyError:
+                    if attempt == attempts - 1:
+                        raise
+                    time.sleep(WRITE_RETRY_S)
 
     # ---- lighting -------------------------------------------------------------------
 
