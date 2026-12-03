@@ -1,6 +1,7 @@
 """
-Motion helpers for the Tk widgets: easing curves, a time-based tween on the Tk event loop and
-one shared slow clock for the looping touches (the active LED breathing, the battery arrow).
+Motion helpers for the Tk widgets: easing curves, a time-based tween on a frame clock shared by
+every animation (60 fps, with Windows' fine timer only while something moves) and one shared slow
+clock for the looping touches (the active LED breathing, the battery arrow).
 
 Rules every animation here follows:
 - it is short and starts from a user action or a new reading, never on its own;
@@ -78,43 +79,164 @@ def _on_screen(widget: tk.Misc) -> bool:
         return False
 
 
+# --------------------------------------------------------------------------- frame clock
+
+def _fine_timer(on: bool) -> None:
+    """Windows wakes a waiting program every 15.6 ms by default, so a 16 ms frame often comes
+    after 31 ms: motion stutters. Ask for a 1 ms timer while something moves, and give it
+    back as soon as nothing does (it costs a little power)."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        winmm = ctypes.windll.winmm
+        (winmm.timeBeginPeriod if on else winmm.timeEndPeriod)(1)
+    except (AttributeError, OSError):
+        pass
+
+
+class _FrameClock:
+    """One frame timer per Tk root, shared by every tween running in it: they all step in the
+    same frame (one redraw for all), and the fine timer is on only while a tween runs.
+
+    Frames are spaced by FRAME_MS on the real clock. Tk's own timer is not used for that: on
+    Windows its clock drifts from the real one and corrects itself in 15 ms jumps, so a frame
+    asked for in 16 ms came after 6 to 33 ms. Instead the clock checks the real time every
+    millisecond while something moves (a few hundred cheap wake-ups for a 0.4 s roll)."""
+
+    _clocks: "dict[str, _FrameClock]" = {}
+
+    def __init__(self, root: tk.Misc) -> None:
+        self.root = root
+        self.tweens: List["Tween"] = []
+        self._job: Optional[str] = None
+        self._next = 0.0
+        self._fine = False
+        self._ticking = False
+
+    @classmethod
+    def of(cls, widget: tk.Misc) -> "_FrameClock":
+        root = widget._root()
+        key = str(root.tk.interpaddr())
+        clock = cls._clocks.get(key)
+        if clock is None or clock.root is not root:
+            if clock is not None:
+                clock._idle()                    # its window was closed while it ran
+            clock = cls._clocks[key] = cls(root)
+        return clock
+
+    def add(self, tween: "Tween") -> None:
+        self.tweens.append(tween)
+        if self._job is None and not self._ticking:     # in a tick, the tick schedules the next
+            if not self._fine:
+                self._fine = True
+                _fine_timer(True)
+            self._next = time.monotonic()
+            self._schedule()
+
+    def remove(self, tween: "Tween") -> None:
+        if tween in self.tweens:
+            self.tweens.remove(tween)
+        if not self.tweens and self._job is not None:
+            try:
+                self.root.after_cancel(self._job)
+            except tk.TclError:
+                pass
+            self._job = None
+            self._idle()
+
+    def _idle(self) -> None:
+        if self._fine:
+            self._fine = False
+            _fine_timer(False)
+
+    def _schedule(self) -> None:
+        now = time.monotonic()
+        self._next += FRAME_MS / 1000.0
+        if self._next < now:                     # a slow frame: start counting again from now
+            self._next = now + FRAME_MS / 1000.0
+        self._poll()
+
+    def _poll(self) -> None:
+        try:
+            self._job = self.root.after(1, self._wait)
+        except tk.TclError:                      # the window is gone
+            self._job = None
+            self.tweens = []
+            self._idle()
+
+    def _wait(self) -> None:
+        self._job = None
+        if time.monotonic() >= self._next - 0.0005:
+            self._tick()
+        else:
+            self._poll()
+
+    def _tick(self) -> None:
+        self._job = None
+        now = time.monotonic()
+        self._ticking = True
+        try:
+            for tween in list(self.tweens):
+                tween._frame(now)
+        finally:
+            self._ticking = False
+        if self.tweens:
+            self._schedule()
+        else:
+            self._idle()
+
+
 # --------------------------------------------------------------------------- tween
 
 class Tween:
     """Calls `step(eased t)` with t going from 0 to 1 in `ms` milliseconds, then `done()`.
-    Time based (frames are dropped, never slowed down). `cancel()` stops it where it is;
-    `finish()` jumps to the end."""
+    Time based (frames are dropped, never slowed down), counted from its first frame: the
+    redraw that often comes with the change that started it (a whole page) does not eat its
+    start. `cancel()` stops it where it is; `finish()` jumps to the end."""
 
     def __init__(self, widget: tk.Misc, ms: float, step: Callable[[float], None],
                  done: Optional[Callable[[], None]] = None,
                  ease: Callable[[float], float] = ease_out_cubic, delay_ms: float = 0) -> None:
         self.widget, self.ms, self.step, self.done, self.ease = widget, max(1.0, ms), step, done, ease
-        self._job: Optional[str] = None
+        self._clock: Optional[_FrameClock] = None
         self._over = False                  # ended or cancelled: finish() and cancel() do nothing
-        self._t0 = time.monotonic() + delay_ms / 1000.0
+        self._t0: Optional[float] = time.monotonic() + delay_ms / 1000.0 if delay_ms > 0 else None
         if not animations_enabled() or not _on_screen(widget):
             self.finish()
             return
         try:
-            self._job = widget.after(max(0, int(delay_ms)) or FRAME_MS, self._tick)
+            self._clock = _FrameClock.of(widget)
         except tk.TclError:
             self.finish()
+            return
+        self._clock.add(self)
 
     @property
     def running(self) -> bool:
-        return self._job is not None
+        return self._clock is not None
 
-    def _tick(self) -> None:
-        self._job = None
-        t = (time.monotonic() - self._t0) * 1000.0 / self.ms
+    def _leave_clock(self) -> None:
+        clock, self._clock = self._clock, None
+        if clock is not None:
+            clock.remove(self)
+
+    def _frame(self, now: float) -> None:
+        if self._t0 is None:
+            self._t0 = now - FRAME_MS / 1000.0      # the first frame shows one frame's progress
+        t = (now - self._t0) * 1000.0 / self.ms
+        if t < 0.0:                         # still waiting for its delay
+            return
         if t >= 1.0:
+            self._leave_clock()
             self._end()
             return
         try:
-            self.step(self.ease(max(0.0, t)))
-            self._job = self.widget.after(FRAME_MS, self._tick)
-        except tk.TclError:             # the widget went away mid-animation
-            self._job = None
+            self.step(self.ease(t))
+        except tk.TclError:                 # the widget went away mid-animation
+            self._over = True
+            self._leave_clock()
 
     def _end(self) -> None:
         if self._over:
@@ -130,23 +252,13 @@ class Tween:
 
     def cancel(self) -> None:
         self._over = True
-        if self._job is not None:
-            try:
-                self.widget.after_cancel(self._job)
-            except tk.TclError:
-                pass
-            self._job = None
+        self._leave_clock()
         self.done = None
 
     def finish(self) -> None:
         if self._over:
             return
-        if self._job is not None:
-            try:
-                self.widget.after_cancel(self._job)
-            except tk.TclError:
-                pass
-            self._job = None
+        self._leave_clock()
         self._end()
 
 

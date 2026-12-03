@@ -9,14 +9,13 @@ It closes when it loses the focus, on Esc, or on another click of the tray icon.
 from __future__ import annotations
 
 import ctypes
-import math
 import sys
 import time
 import tkinter as tk
 from typing import TYPE_CHECKING, List, Optional
 
 from . import icons, theme
-from ..device.protocol import DPI_MAX, DPI_MIN, SUPPORTED_POLLING_RATES, ChargeStatus
+from ..device.protocol import SUPPORTED_POLLING_RATES, ChargeStatus
 from .dpi_overlay import work_area_at_pointer
 from .gfx import rgb_to_hex
 from .widgets import Button, CellBar, Segmented, StatusChip, Toggle, Tooltip, Ui, cancel_after, led_image, make_label
@@ -100,7 +99,6 @@ class TrayPanel:
         self.poll_var = tk.IntVar(master=app.root, value=1000)
         self.lights_var = tk.BooleanVar(master=app.root, value=app.light_cfg.enabled)
         self.stages: List[PanelStage] = []
-        self._refs: List[tk.PhotoImage] = []
 
     # ---- showing ----------------------------------------------------------------------
 
@@ -231,8 +229,6 @@ class TrayPanel:
             chip = PanelStage(chips, ui, i, sw if i < 4 else INNER - 4 * (sw + STAGE_GAP), self._pick_stage)
             chip.pack(side="left", padx=(0 if i == 0 else px(STAGE_GAP), 0))
             self.stages.append(chip)
-        self.ruler = tk.Canvas(body, width=px(INNER), height=px(34), bg=theme.SURFACE, highlightthickness=0, bd=0)
-        self.ruler.pack(pady=(px(8), 0))
 
         # Polling rate
         make_label(body, ui, "Polling rate · Hz", "label", theme.MUTED, theme.SURFACE).pack(anchor="w",
@@ -298,7 +294,7 @@ class TrayPanel:
         """Show the mouse's current state (called after every read of the mouse)."""
         if self.top is None:
             return
-        app, ui, px = self.app, self.ui, self.ui.px
+        app = self.app
         with app.state_lock:
             bat, table = app.battery, app.dpi_table
             conn, asleep, connected = app.conn_label, app.asleep, app.connected
@@ -333,11 +329,9 @@ class TrayPanel:
                 chip.set(s.dpi, rgb_to_hex(s.color), s.enabled, i == table.active_stage)
             self.poll_var.set(table.polling_rate)
             self.poll_seg.refresh(animate=False)
-            self._draw_ruler(table.active_stage, table.active_dpi, rgb_to_hex(table.stages[table.active_stage].color))
         else:
             for chip in self.stages:
                 chip.set(0, theme.MUTED, False, False)
-            self._draw_ruler(None, None, theme.MUTED)
 
         n = app._clicks_blocked
         self.filter_hint.configure(text=(f"On · {n} blocked" if n else "On") if app.settings.get("click_filter")
@@ -345,31 +339,6 @@ class TrayPanel:
         cfg = app.light_cfg
         self.lights_var.set(cfg.enabled)
         self.lights_hint.configure(text=f"{cfg.active.name} · {cfg.brightness}%" if cfg.enabled else "Off")
-
-    def _draw_ruler(self, stage: Optional[int], dpi: Optional[int], color: str) -> None:
-        c, ui, px = self.ruler, self.ui, self.ui.px
-        c.delete("all")
-        w, h = px(INNER), px(34)
-        bg = ui.rrect(w, h, px(6), theme.SURFACE_2, theme.SURFACE, theme.BORDER, max(1, px(1)))
-        led = led_image(ui, 18, 8, color, glow=1.0 if stage is not None else 0.0)
-        self._refs = [bg, led]
-        c.create_image(0, 0, image=bg, anchor="nw")
-        c.create_image(px(18), h / 2, image=led)
-        c.create_text(px(32), h / 2, anchor="w", text=f"Stage {stage + 1}" if stage is not None else "Stage -",
-                      font=ui.font("label"), fill=theme.TEXT_2)
-        c.create_text(w - px(12), h / 2, anchor="e", text=f"{dpi:,}" if dpi else "--", font=ui.font("mono"),
-                      fill=theme.TEXT)
-        x0, x1 = px(96), w - px(64)
-        ticks = 32
-        lit = 0
-        if dpi:
-            t = math.log(max(DPI_MIN, min(DPI_MAX, dpi)) / DPI_MIN) / math.log(DPI_MAX / DPI_MIN)
-            lit = max(1, int(round(t * ticks)))
-        step = (x1 - x0) / ticks
-        for i in range(ticks):
-            xa = round(x0 + i * step)
-            c.create_rectangle(xa, h / 2 - px(4), max(xa + 1, round(x0 + (i + 1) * step) - px(2)), h / 2 + px(4),
-                               width=0, fill=color if i < lit else theme.TRACK)
 
 
 def _colorref(hex_color: str) -> int:

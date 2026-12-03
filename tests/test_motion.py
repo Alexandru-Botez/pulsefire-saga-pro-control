@@ -4,6 +4,7 @@ the Saved flash of a button, the context menu and the line icons."""
 import time
 import tkinter as tk
 import unittest
+from unittest import mock
 
 from saga_pro.ui import icons, motion
 from saga_pro.ui.widgets import Button, ContextMenu, RollingNumber, Segmented, Ui
@@ -70,6 +71,22 @@ class TweenTests(unittest.TestCase):
     def tearDown(self):
         self.assertEqual(self.errors.errors, [])
 
+    def test_tweens_share_one_frame_clock(self):
+        """Running tweens step in the same frames, and Windows' fine timer is asked for only
+        while one runs (and given back once)."""
+        calls = []
+        with mock.patch.object(motion, "_fine_timer", calls.append):
+            a, b = [], []
+            ta = motion.Tween(self.box, 150, a.append)
+            tb = motion.Tween(self.box, 150, b.append, done=lambda: motion.Tween(self.box, 60, b.append))
+            pump(self.root, 0.5)
+        self.assertFalse(ta.running or tb.running)
+        self.assertEqual(calls, [True, False])
+        first_b = b[:b.index(1.0) + 1]
+        self.assertEqual(len(a), len(first_b))        # stepped in the same frames
+        self.assertGreater(len(b), len(first_b))       # the tween started from done() ran too
+        self.assertGreaterEqual(len(a), 4)
+
     def test_runs_to_the_end_once(self):
         steps, done = [], []
         tw = motion.Tween(self.box, 120, steps.append, done=lambda: done.append(1))
@@ -128,7 +145,41 @@ class TweenTests(unittest.TestCase):
         self.assertEqual(texts, "3,200")
         for item in num.find_all():                 # every digit back on the line
             self.assertEqual(num.coords(item)[1], 0)
-        self.assertEqual(int(num.cget("width")), self.ui.measure("3,200", "hero"))
+        self.assertAlmostEqual(int(num.cget("width")), self.ui.measure("3,200", "hero"), delta=3)
+
+    def positions(self, num):
+        return [(num.itemcget(i, "text"), num.coords(i)[0]) for i in sorted(num.find_all(),
+                                                                          key=lambda i: num.coords(i)[0])]
+
+    def test_rolling_number_keeps_even_spacing(self):
+        """Digits that stay (",", "00" in 3,200 -> 1,600) sit where a fresh 1,600 has them:
+        no gap after a narrow digit, no digit cut off at the end."""
+        num = RollingNumber(self.root, self.ui, "3,200", "hero", "#FFFFFF", "#000000")
+        num.pack()
+        fresh = RollingNumber(self.root, self.ui, "1,600", "hero", "#FFFFFF", "#000000")
+        fresh.pack()
+        pump(self.root, 0.05)
+        num.set("1,600")
+        pump(self.root, 0.8)
+        self.assertEqual(self.positions(num), self.positions(fresh))
+        self.assertEqual(int(num.cget("width")), int(fresh.cget("width")))
+        xs = [x for _, x in self.positions(num)]
+        self.assertAlmostEqual(xs[3] - xs[2], xs[4] - xs[3])         # digits evenly spaced
+
+    def test_rolling_number_carries_on_when_set_again(self):
+        """A new value mid-roll does not jump to the end of the last one first."""
+        num = RollingNumber(self.root, self.ui, "800", "hero", "#FFFFFF", "#000000")
+        num.pack()
+        pump(self.root, 0.05)
+        num.set("1,600")
+        pump(self.root, 0.1)
+        moving = [num.coords(i)[1] for i in num.find_all() if num.coords(i)[1] != 0]
+        self.assertTrue(moving)                      # halfway through
+        num.set("3,200")
+        self.assertTrue(num.rolling)
+        pump(self.root, 0.8)
+        self.assertEqual("".join(t for t, _ in self.positions(num)), "3,200")
+        self.assertTrue(all(num.coords(i)[1] == 0 for i in num.find_all()))
 
     def test_flash_shows_saved_and_comes_back(self):
         clicks = []

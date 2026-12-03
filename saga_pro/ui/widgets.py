@@ -1307,16 +1307,21 @@ class RollingNumber(tk.Canvas):
     """A number in a large font whose digits roll like an odometer when it changes: each changed
     digit leaves upwards while the new one comes in from below (the other way round when the
     value goes down), one after the other, with a small overshoot. `text` is the value shown
-    once the roll is over."""
+    once the roll is over.
 
-    ROLL_MS = 380
-    STAGGER_MS = 25
+    Every digit has a cell of the same width (the widest digit), so the digits never shift
+    sideways and the spacing is the same whatever the number. A new value while a roll runs
+    carries on from where the digits are, without jumping to the end first."""
+
+    ROLL_MS = 420
+    STAGGER_MS = 30
 
     def __init__(self, parent: tk.Misc, ui: Ui, text: str, font: str, fg: str, bg: str) -> None:
         self.ui = ui
         self._font_key, self._fg = font, fg
         self._h = ui.linespace(font)
-        super().__init__(parent, width=max(1, ui.measure(text, font)), height=self._h, bg=bg,
+        self._digit_w = max(ui.measure(d, font) for d in "0123456789")
+        super().__init__(parent, width=max(1, self._layout(text)[1]), height=self._h, bg=bg,
                          highlightthickness=0, bd=0)
         self._text = text
         self._items: List[int] = []
@@ -1333,17 +1338,24 @@ class RollingNumber(tk.Canvas):
     def rolling(self) -> bool:
         return self._tween is not None and self._tween.running
 
-    def _xs(self, text: str) -> List[int]:
-        return [self.ui.measure(text[:i], self._font_key) for i in range(len(text))]
+    def _layout(self, text: str) -> Tuple[List[float], int]:
+        """The middle of each character's cell, and the width of them all."""
+        centers, x = [], 0
+        for ch in text:
+            w = self._digit_w if ch.isdigit() else self.ui.measure(ch, self._font_key)
+            centers.append(x + w / 2)
+            x += w
+        return centers, x
 
     def _char(self, x: float, y: float, ch: str) -> int:
-        return self.create_text(x, y, text=ch, anchor="nw", fill=self._fg, font=self.ui.font(self._font_key))
+        return self.create_text(x, y, text=ch, anchor="n", fill=self._fg, font=self.ui.font(self._font_key))
 
     def _draw_still(self, text: str) -> None:
         self.delete("all")
         self._leaving = []
-        self._items = [self._char(x, 0, ch) for x, ch in zip(self._xs(text), text)]
-        self.configure(width=max(1, self.ui.measure(text, self._font_key)))
+        xs, width = self._layout(text)
+        self._items = [self._char(x, 0, ch) for x, ch in zip(xs, text)]
+        self.configure(width=max(1, width))
 
     @staticmethod
     def _value(text: str) -> float:
@@ -1357,40 +1369,60 @@ class RollingNumber(tk.Canvas):
                 self.itemconfigure(item, fill=color)
         if text == self._text:
             return
-        motion.stop(self._tween)                  # a roll still running: jump to its end first
+        motion.stop(self._tween, finish=False)    # a roll still running: carry on from here
+        for item in self._leaving:                # (what was leaving is nearly gone: drop it)
+            self.delete(item)
         old, self._text = self._text, text
         h = self._h
-        up = self._value(text) >= self._value(old)
-        sign = -1.0 if up else 1.0                 # where the old digits go
-        xs = self._xs(text)
+        sign = -1.0 if self._value(text) >= self._value(old) else 1.0     # where the old digits go
+        xs, new_w = self._layout(text)
         if len(old) == len(text):
-            changed = [i for i in range(len(text)) if old[i] != text[i]]
-            leaving = [self._items[i] for i in changed]
+            changed = {i for i in range(len(text)) if old[i] != text[i]}
+            leaving = [self._items[i] for i in sorted(changed)]
         else:
-            changed = list(range(len(text)))
+            changed = set(range(len(text)))
             leaving = list(self._items)
-        entering = {i: self._char(xs[i], -sign * h, text[i]) for i in changed}
-        self._items = [entering[i] if i in entering else self._items[i] for i in range(len(text))]
-        self._leaving = leaving
-        self.configure(width=max(int(self.cget("width")), self.ui.measure(text, self._font_key)))
-        order_in = [entering[i] for i in changed]
-        n = max(len(order_in), len(leaving), 1)
+        # (item, from y, to y, place in the stagger, easing)
+        moves: List[Tuple[int, float, float, int, Callable[[float], float]]] = []
+        for k, item in enumerate(leaving):
+            moves.append((item, self.coords(item)[1], sign * h, k, motion.ease_out_cubic))
+        items, k = [], 0
+        for i, ch in enumerate(text):
+            if i in changed:
+                item = self._char(xs[i], -sign * h, ch)
+                moves.append((item, -sign * h, 0.0, k, lambda t: motion.ease_out_back(t, 1.2)))
+                k += 1
+            else:
+                item = self._items[i]
+                y = self.coords(item)[1]
+                self.coords(item, xs[i], y)
+                if y != 0:                        # still coming in from the last roll
+                    moves.append((item, y, 0.0, 0, motion.ease_out_cubic))
+            items.append(item)
+        self._items, self._leaving = items, leaving
+        old_w = int(self.cget("width"))
+        if new_w > old_w:
+            self.configure(width=new_w)           # room for the new digits at once...
+        n = max(k, len(leaving), 1)
         total = self.ROLL_MS + self.STAGGER_MS * (n - 1)
         roll, stagger = self.ROLL_MS / total, self.STAGGER_MS / total
+        shown = {"w": max(old_w, new_w)}
 
         def step(t: float) -> None:
-            for k, item in enumerate(leaving):
-                local = max(0.0, min(1.0, (t - k * stagger) / roll))
-                self.coords(item, self.coords(item)[0], round(sign * h * motion.ease_out_cubic(local)))
-            for k, item in enumerate(order_in):
-                local = max(0.0, min(1.0, (t - k * stagger) / roll))
-                self.coords(item, self.coords(item)[0], round(-sign * h * (1.0 - motion.ease_out_back(local, 1.2))))
+            for item, y0, y1, order, ease in moves:
+                local = max(0.0, min(1.0, (t - order * stagger) / roll))
+                self.coords(item, self.coords(item)[0], round(y0 + (y1 - y0) * ease(local)))
+            if new_w < old_w:                     # ...or narrowing along with the roll
+                w = round(old_w + (new_w - old_w) * motion.ease_out_cubic(t))
+                if w != shown["w"]:
+                    shown["w"] = w
+                    self.configure(width=w)
 
         def done() -> None:
             for item in self._leaving:
                 self.delete(item)
             self._leaving = []
-            self.configure(width=max(1, self.ui.measure(self._text, self._font_key)))
+            self.configure(width=max(1, self._layout(self._text)[1]))
 
         self._tween = motion.Tween(self, total, step, done=done, ease=lambda t: t)
 
