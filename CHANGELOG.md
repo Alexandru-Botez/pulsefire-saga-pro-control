@@ -6,6 +6,8 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-12-03
+
 ### Changed
 - **Tray panel**: the bar under the DPI stages is gone; the stages above it already show which one is active and its DPI. Only the stages switched on are shown, sharing the panel's width: a stage that is off could be clicked there and was switched on behind your back. Switch stages on or off in the window.
 - **DPI scale**: when the stage changes, the lit part of the ticks now runs from the last stage to the new one (growing to a higher one, shrinking back to a lower one) instead of starting again from the left each time.
@@ -92,7 +94,8 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4.1...HEAD
+[1.4.1]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...v1.2.0
