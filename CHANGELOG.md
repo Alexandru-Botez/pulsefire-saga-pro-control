@@ -7,11 +7,13 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 ## [Unreleased]
 
 ### Changed
-- **Tray panel**: the bar under the DPI stages is gone; the stages above it already show which one is active and its DPI.
+- **Tray panel**: the bar under the DPI stages is gone; the stages above it already show which one is active and its DPI. Only the stages switched on are shown, sharing the panel's width: a stage that is off could be clicked there and was switched on behind your back. Switch stages on or off in the window.
+- **DPI scale**: when the stage changes, the lit part of the ticks now runs from the last stage to the new one (growing to a higher one, shrinking back to a lower one) instead of starting again from the left each time.
+- **Battery arrow** in the sidebar: it fades in and out instead of bobbing, which looked jerky. The stage LEDs breathe in finer steps, and the page icons move in more frames when you point at them.
 
 ### Fixed
 - **Smoother motion**: animations stuttered because Windows let each frame come anywhere from 6 to 33 ms late; frames now come every 16 ms (60 fps), all animations step together, and an animation no longer loses its first frames to the redraw of the change that started it. A finer system timer is used only while something moves.
-- **The large DPI**: its digits could end up unevenly spaced after a change (a gap in "3, 200", "1,600" cut off at the end) because the digits that stayed did not move to their new place. Every digit now has a cell of the same width, and picking another stage while the number rolls carries on from where it is instead of jumping.
+- **The large DPI**: its digits could end up unevenly spaced after a change (a gap in "3, 200", "1,600" cut off at the end) because the digits that stayed did not move to their new place. Every digit now has a cell of the same width, and picking another stage while the number rolls carries on from where it is instead of jumping. The text next to it now slides over when the number gets wider too, not only when it gets narrower.
 - The low-battery notification came again each time the app was restarted (or Windows started it) during the same discharge. The app now reads its battery history at start: if the battery already reached your level since the last charge, the notification was shown then and stays quiet.
 - Picking DPI stages quickly in the tray panel could lag and end with "DPI save failed: No ACK for command 32 01": each click saved the whole table to the mouse's memory, one after the other, and the busy mouse stopped answering. Now quick clicks collapse into one save of the last choice, and a write the mouse misses is sent again (up to 3 times).
 

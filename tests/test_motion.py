@@ -24,8 +24,7 @@ class EasingTests(unittest.TestCase):
 
     def test_loops_use_few_levels(self):
         levels = {motion.breathe(i / 50) for i in range(200)}
-        self.assertLessEqual(len(levels), 6)
-        self.assertEqual({motion.bob(i / 20) for i in range(60)}, {0, 1, 2})
+        self.assertLessEqual(len(levels), 12)          # few LED images, still a smooth fade
 
 
 class IconTests(unittest.TestCase):
@@ -165,6 +164,21 @@ class TweenTests(unittest.TestCase):
         self.assertEqual(int(num.cget("width")), int(fresh.cget("width")))
         xs = [x for _, x in self.positions(num)]
         self.assertAlmostEqual(xs[3] - xs[2], xs[4] - xs[3])         # digits evenly spaced
+
+    def test_rolling_number_widens_and_narrows_gradually(self):
+        """What sits next to the number slides over both ways, never jumps."""
+        num = RollingNumber(self.root, self.ui, "800", "hero", "#FFFFFF", "#000000")
+        num.pack(side="left")
+        pump(self.root, 0.05)
+        for text in ("1,600", "800"):
+            start = int(num.cget("width"))
+            num.set(text)
+            widths = []
+            pump(self.root, 0.8, until=lambda: widths.append(int(num.cget("width"))) or not num.rolling)
+            end = int(num.cget("width"))
+            self.assertNotEqual(start, end)
+            between = [w for w in widths if min(start, end) < w < max(start, end)]
+            self.assertGreaterEqual(len(between), 3, widths)
 
     def test_rolling_number_carries_on_when_set_again(self):
         """A new value mid-roll does not jump to the end of the last one first."""

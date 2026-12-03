@@ -1490,8 +1490,8 @@ class SagaProApp:
             self.refresh_async()
             return
         stages = [DpiStage(s.dpi, s.color, s.enabled) for s in table.stages]
-        if 0 <= stage_idx < len(stages):
-            stages[stage_idx].enabled = True
+        # Only a stage that is on (the tray lists only those): switching one on is done in the window
+        if 0 <= stage_idx < len(stages) and stages[stage_idx].enabled:
             new_table = DpiTable(polling_rate=table.polling_rate, active_stage=stage_idx, stages=stages)
             self._start_dpi_write(new_table, True)
             self._show_dpi_overlay(stage_idx)

@@ -67,6 +67,16 @@ class PanelStage(tk.Canvas):
         self._state = (dpi, color, enabled, active)
         self._paint()
 
+    def set_width(self, width: int) -> None:
+        cw = self.ui.px(width)
+        if cw == self._cw:
+            return
+        self._cw = cw
+        self.configure(width=cw)
+        self.coords(self._led, cw / 2, self.ui.px(17))
+        self.coords(self._txt, cw / 2, self.ui.px(36))
+        self._paint()
+
     @property
     def text(self) -> str:
         return self.itemcget(self._txt, "text")
@@ -224,11 +234,8 @@ class TrayPanel:
         make_label(hdr, ui, "Click to switch", "label", theme.MUTED, theme.SURFACE).pack(side="right")
         chips = tk.Frame(body, bg=theme.SURFACE)
         chips.pack(fill="x")
-        sw = (INNER - 4 * STAGE_GAP) // 5
-        for i in range(5):
-            chip = PanelStage(chips, ui, i, sw if i < 4 else INNER - 4 * (sw + STAGE_GAP), self._pick_stage)
-            chip.pack(side="left", padx=(0 if i == 0 else px(STAGE_GAP), 0))
-            self.stages.append(chip)
+        self._all_stages = [PanelStage(chips, ui, i, 40, self._pick_stage) for i in range(5)]
+        self._show_stages(list(range(5)))
 
         # Polling rate
         make_label(body, ui, "Polling rate · Hz", "label", theme.MUTED, theme.SURFACE).pack(anchor="w",
@@ -279,6 +286,21 @@ class TrayPanel:
 
     # ---- actions ----------------------------------------------------------------------
 
+    def _show_stages(self, indexes: List[int]) -> None:
+        """Only the stages switched on in the mouse, sharing the panel's width (a stage that is
+        off can't be picked here: turn it on in the window first)."""
+        if [c.stage_index for c in self.stages] == indexes:
+            return
+        px = self.ui.px
+        for chip in self._all_stages:
+            chip.pack_forget()
+        self.stages = [self._all_stages[i] for i in indexes]
+        n = max(1, len(self.stages))
+        sw = (INNER - (n - 1) * STAGE_GAP) // n
+        for k, chip in enumerate(self.stages):
+            chip.set_width(sw if k < n - 1 else INNER - (n - 1) * (sw + STAGE_GAP))
+            chip.pack(side="left", padx=(0 if k == 0 else px(STAGE_GAP), 0))
+
     def _pick_stage(self, idx: int) -> None:
         self.app.quick_set_dpi_stage(idx)
 
@@ -324,7 +346,9 @@ class TrayPanel:
             self.cells.set(None, theme.MUTED)
 
         if table is not None and connected:
-            for i, chip in enumerate(self.stages):
+            self._show_stages([i for i, s in enumerate(table.stages) if s.enabled or i == table.active_stage])
+            for chip in self.stages:
+                i = chip.stage_index
                 s = table.stages[i]
                 chip.set(s.dpi, rgb_to_hex(s.color), s.enabled, i == table.active_stage)
             self.poll_var.set(table.polling_rate)

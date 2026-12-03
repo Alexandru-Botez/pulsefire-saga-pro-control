@@ -9,6 +9,7 @@ from saga_pro import app as A
 from saga_pro.battery_estimate import BatteryHistory
 from saga_pro.device.protocol import ChargeStatus
 from saga_pro.ui import motion
+from saga_pro.ui import tray_panel as TP
 from saga_pro.ui.dpi_scale import DpiScale
 from saga_pro.ui.widgets import Ui
 from tests import test_ui
@@ -65,6 +66,17 @@ class DpiScaleTests(unittest.TestCase):
         self.assertFalse(self.scale.waving)
         self.scale.set_stages(stages, 2)                 # another stage becomes active
         self.assertTrue(self.scale.waving)
+        pump(self.root, 0.8)
+        high = self.scale._active_pos()
+        self.scale.set_stages(stages, 0)                 # down to stage 1: the lit part shrinks back
+        low = self.scale._active_pos()
+        seen = []
+        pump(self.root, 0.8, until=lambda: seen.append(self.scale._lit) or not self.scale.waving)
+        seen = [p for p in seen if p is not None]
+        self.assertTrue(seen)
+        self.assertTrue(all(low - 1e-9 <= p <= high + 1e-9 for p in seen), seen)   # never from the left again
+        self.assertEqual(seen, sorted(seen, reverse=True))
+        self.scale.set_stages(stages, 2)
         pump(self.root, 0.8)
         y = self.ui.px(44)                               # dragging the active marker: no wave
         drag(self.scale, self.scale.marker_x(2), y, self.scale.marker_x(2) + self.ui.px(30))
@@ -331,9 +343,25 @@ class TrayPanelTests(unittest.TestCase):
         panel = self.open_panel(app)
         self.assertEqual(panel.level_label.cget("text"), "76%")
         self.assertEqual(panel.cells.lit, 15)
-        self.assertEqual([c.text for c in panel.stages], ["400", "800", "1600", "3200", "6400"])
+        self.assertEqual([c.text for c in panel.stages], ["400", "800", "1600", "3200"])     # 5 is off
+        self.assertEqual(sum(c.winfo_reqwidth() for c in panel.stages) + 3 * app.ui.px(TP.STAGE_GAP),
+                         app.ui.px(TP.INNER))                          # the 4 share the whole width
         self.assertEqual(panel.poll_var.get(), 1000)
         self.assertEqual(panel.filter_hint.cget("text"), "Off")
+        panel.hide()
+
+    def test_a_stage_that_is_off_is_not_switched_on_from_the_tray(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        before = list(self.mouse.writes)
+        app.quick_set_dpi_stage(4)                                   # stage 5 is off
+        self.wait_idle(app)
+        self.assertEqual(self.mouse.writes, before)
+        self.assertFalse(self.mouse.table.stages[4].enabled)
+        self.mouse.table.stages[4].enabled = True                    # switched on in the window
+        app.refresh_async()
+        self.wait_idle(app)
+        self.assertEqual([c.text for c in panel.stages], ["400", "800", "1600", "3200", "6400"])
         panel.hide()
 
     def test_stage_and_polling_are_written_and_saved(self):

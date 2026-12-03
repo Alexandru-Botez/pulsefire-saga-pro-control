@@ -30,8 +30,8 @@ SIDE = 24                   # room for the first and last axis label
 NEAR_H = 18                 # minor ticks right at the active value stand a little taller
 NEAR = 0.025                # how close (fraction of the scale) counts as "at the value"
 GLOW = 0.12                 # ticks left of the value fade from bright to dim over this span
-WAVE_MS = 450               # the ticks light up from the left up to the active stage
-WAVE_W = 0.06               # width of the bright band running along
+WAVE_MS = 450               # the lit part runs from the last active value to the new one
+WAVE_W = 0.06               # width of the bright band at its head
 
 
 def fmt(dpi: int) -> str:
@@ -72,7 +72,8 @@ class DpiScale(tk.Canvas):
             self._tick_style.append(None)
         self._shown: Optional[Tuple[int, int]] = None      # (active stage, its DPI) last drawn
         self._wave: Optional[motion.Tween] = None
-        self._front: Optional[float] = None                 # where the wave is, 0..1 along the scale
+        self._lit: Optional[float] = None                   # during a wave: where the lit part ends, 0..1
+        self._glow = 0.0                                    # ...and how bright its head is
         self._axis = []
         for d in AXIS:
             self._axis.append((d, self.create_text(self._x(d), px(AXIS_Y), text=axis_label(d),
@@ -129,6 +130,8 @@ class DpiScale(tk.Canvas):
 
     def set_stages(self, stages: Sequence[Tuple[int, str, bool]], active: int) -> None:
         """(dpi, color "#RRGGBB", enabled) per stage, and the active stage."""
+        was = self._lit if self._lit is not None else (
+            self._active_pos() if 0 <= self._active < len(self._stages) else 0.0)
         self._stages = [(int(d), c if isinstance(c, str) else rgb_to_hex(c), bool(e)) for d, c, e in stages]
         self._active = active
         if not (self._has_focus or self._drag is not None) or not 0 <= self._focus_idx < len(self._stages):
@@ -141,23 +144,27 @@ class DpiScale(tk.Canvas):
         self._redraw()
         shown = (active, self._stages[active][0]) if 0 <= active < len(self._stages) else None
         if self._shown is not None and shown != self._shown and self._drag is None:
-            self.wave()             # another stage, or its DPI set from outside the scale
+            self.wave(was)          # another stage, or its DPI set from outside the scale
         self._shown = shown
 
     @property
     def waving(self) -> bool:
         return self._wave is not None and self._wave.running
 
-    def wave(self) -> None:
-        """Light the ticks up from the left, a bright band running up to the active stage."""
+    def wave(self, start: float = 0.0) -> None:
+        """Move the end of the lit part from `start` (0..1 along the scale: the last active
+        value) to the active stage, a bright band at its head that fades as it settles: the
+        lit part grows to a higher stage and shrinks back to a lower one."""
         motion.stop(self._wave, finish=False)
 
         def step(t: float) -> None:
-            self._front = t * self._active_pos()
+            self._lit = start + (self._active_pos() - start) * t
+            self._glow = 1.0 - t
             self._paint_ticks()
 
         def done() -> None:
-            self._front = None
+            self._lit = None
+            self._glow = 0.0
             self._paint_ticks()
 
         self._wave = motion.Tween(self, WAVE_MS, step, done=done, ease=motion.ease_out_cubic)
@@ -215,14 +222,13 @@ class DpiScale(tk.Canvas):
         return (self.marker_x(self._active) - self._x0) / max(1.0, self._x1 - self._x0)
 
     def _paint_ticks(self) -> None:
-        """Lit up to the active stage, brightest right at it; during a wave, only up to the
-        running band, which flashes the ticks it passes towards white."""
+        """Lit up to the active stage, brightest right at it; during a wave, up to where the
+        lit part has got to, its head flashing towards white."""
         if not self._stages:
             return
         px = self.ui.px
-        act = self._active_pos()
+        act = self._active_pos() if self._lit is None else self._lit
         span = 1.0 / (TICKS - 1)
-        front = self._front
         base = px(BASE_Y)
         for i, item in enumerate(self._ticks):
             p = i * span
@@ -234,12 +240,10 @@ class DpiScale(tk.Canvas):
                 rgb = mix(theme.DISABLED, theme.TEXT_2, max(0.0, 1.0 - d / GLOW))
             else:
                 rgb = mix(theme.TRACK, theme.DISABLED, max(0.0, 1.0 - d / NEAR))
-            if front is not None:
-                if p > front and p <= act + span / 2:
-                    rgb = theme.TRACK                   # not reached yet
-                glow = max(0.0, 1.0 - abs(p - front) / WAVE_W)
-                if glow > 0 and p <= act + span / 2:
-                    rgb = mix(rgb, "#FFFFFF", 0.9 * glow)
+            if self._glow > 0 and p <= act + span / 2:
+                glow = max(0.0, 1.0 - (act - p) / WAVE_W)
+                if glow > 0:
+                    rgb = mix(rgb, "#FFFFFF", 0.9 * glow * self._glow)
             color = rgb if isinstance(rgb, str) else rgb_to_hex(rgb)
             h = px(MAJOR_H if major else (NEAR_H if d < NEAR else MINOR_H))
             if self._tick_style[i] != (color, h):

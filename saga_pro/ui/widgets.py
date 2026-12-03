@@ -294,7 +294,7 @@ class GlyphMotion:
     "loop" icons (refresh: one turn) play once and start over."""
 
     MS = 400
-    STEPS = {"hold": 10, "loop": 20}
+    STEPS = {"hold": 16, "loop": 20}
 
     def __init__(self, widget: tk.Misc, glyph, repaint: Callable[[], None]) -> None:
         self.widget, self.repaint = widget, repaint
@@ -1401,19 +1401,18 @@ class RollingNumber(tk.Canvas):
             items.append(item)
         self._items, self._leaving = items, leaving
         old_w = int(self.cget("width"))
-        if new_w > old_w:
-            self.configure(width=new_w)           # room for the new digits at once...
         n = max(k, len(leaving), 1)
         total = self.ROLL_MS + self.STAGGER_MS * (n - 1)
         roll, stagger = self.ROLL_MS / total, self.STAGGER_MS / total
-        shown = {"w": max(old_w, new_w)}
+        shown = {"w": old_w}
 
         def step(t: float) -> None:
             for item, y0, y1, order, ease in moves:
                 local = max(0.0, min(1.0, (t - order * stagger) / roll))
                 self.coords(item, self.coords(item)[0], round(y0 + (y1 - y0) * ease(local)))
-            if new_w < old_w:                     # ...or narrowing along with the roll
-                w = round(old_w + (new_w - old_w) * motion.ease_out_cubic(t))
+            if new_w != old_w:                    # wider or narrower along with the roll: what
+                # sits next to it slides over (a digit coming in is still below the line meanwhile)
+                w = round(old_w + (new_w - old_w) * motion.ease_out_cubic(min(1.0, t / roll)))
                 if w != shown["w"]:
                     shown["w"] = w
                     self.configure(width=w)

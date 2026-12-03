@@ -9,6 +9,7 @@ import tkinter as tk
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import icons, motion, theme
+from .gfx import mix, rgb_to_hex
 from ..battery_estimate import Estimate
 from ..device.protocol import ChargeStatus
 from ..version import __version__
@@ -144,7 +145,8 @@ class MiniTile(tk.Canvas):
         self._led_ref: Optional[tk.PhotoImage] = None
         self._led_color: Optional[str] = None
         self._breath = -1.0
-        self._bob = 0
+        self._arrow_color: Optional[str] = None
+        self._arrow_level = -1.0
         self.bind("<Enter>", lambda e: self._motion.enter())
         self.bind("<Leave>", lambda e: self._motion.leave())
         self.bind("<Destroy>", lambda e: self._motion.cancel(), add="+")
@@ -161,8 +163,9 @@ class MiniTile(tk.Canvas):
         self.itemconfigure(self._value, text=value, fill=color)
         box = self.bbox(self._value)
         right = box[2] if box else px(40)
-        self.coords(self._arrow, right + px(5), px(35) + self._bob)
+        self.coords(self._arrow, right + px(5), px(35))
         self.itemconfigure(self._arrow, text=arrow, fill=color)
+        self._arrow_color, self._arrow_level = (color if arrow else None), -1.0
         self.coords(self._led, right + px(10), px(35))
         self.itemconfigure(self._sub, text=self._fit(sub))
         self._led_color = led
@@ -180,16 +183,16 @@ class MiniTile(tk.Canvas):
             self.itemconfigure(self._led, image="")
 
     def tick(self, now: float) -> None:
-        """Ambient clock (window shown): the stage LED breathes, the battery arrow bobs."""
+        """Ambient clock (window shown): the stage LED and the battery arrow breathe. The arrow
+        fades in and out instead of moving: at the clock's ~12 fps a moving arrow jerks."""
         if self._led_color:
             self._paint_led(motion.breathe(now))
-        if self.itemcget(self._arrow, "text"):
-            # charging: the arrow goes up and comes back; on battery: down
-            offset = motion.bob(now) * (-1 if self.itemcget(self._arrow, "text") == "▲" else 1)
-            if offset != self._bob:
-                x, y = self.coords(self._arrow)
-                self.coords(self._arrow, x, y - self._bob + offset)
-                self._bob = offset
+        if self._arrow_color:
+            level = motion.breathe(now, period=2.0)
+            if level != self._arrow_level:
+                self._arrow_level = level
+                self.itemconfigure(self._arrow, fill=rgb_to_hex(mix(theme.SURFACE, self._arrow_color,
+                                                                    0.35 + 0.65 * level)))
 
     def _fit(self, options: Sequence[str]) -> str:
         measure = self.ui.measure

@@ -319,13 +319,7 @@ class Ambient:
         self._job = self.root.after(AMBIENT_MS, self._tick)
 
 
-def breathe(now: float, period: float = 2.4, levels: int = 6) -> float:
+def breathe(now: float, period: float = 2.4, levels: int = 12) -> float:
     """0..1 along a soft in-out loop, quantized to `levels` steps (few distinct images)."""
     t = 0.5 - 0.5 * math.cos(2 * math.pi * ((now % period) / period))
     return round(t * (levels - 1)) / (levels - 1)
-
-
-def bob(now: float, period: float = 1.8, amplitude: int = 2) -> int:
-    """Whole-pixel offset 0..amplitude going down and back up."""
-    t = 0.5 - 0.5 * math.cos(2 * math.pi * ((now % period) / period))
-    return int(round(t * amplitude))
