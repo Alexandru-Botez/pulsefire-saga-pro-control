@@ -305,6 +305,9 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page.state_label.cget("text"), "▼ Discharging")
         self.assertEqual(page.drain_tile.texts[1], "22 %/d")          # 63 % in 69 h
         self.assertEqual(page.chart.bars, 4 * 3)                     # since the history starts, 3 days ago
+        self.assertEqual(page.tab, "health")                         # the card under the chart
+        page.tab_seg._select(1)                                      # Charges, as a click on the switch
+        self.assertEqual(page.tab, "charges")
         self.assertEqual(len(page.charge_rows), 1)
         date, charge, took, lasted = page.charge_rows[0]
         self.assertEqual((charge, took), ("50% → 100%", "50 min"))
@@ -333,9 +336,11 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual((bars["dim"], bars["off"][1], bars["bright"][1]), ((None, False), True, False))
         self.assertEqual(page.drain_tile.texts[2], "Lights off")
         self.assertIn("Lights on: 24 %/day", page._drain_tip())
-        # ~7.6 days to empty: the dashed line goes to 0 % with the day next to it
-        empty = time.time() + 61 * 3 * h                           # 1 % every 3 h, from 61 %
-        self.assertEqual(page.chart.forecast, ("left", True, BP.future_label(empty, time.time())))
+        # ~7.6 days to empty: the dashed line goes to 0 % with the day of the estimate next to it
+        t = time.time()
+        est = hist.estimate(61, ChargeStatus.NOT_CHARGING, app.dpi_table.polling_rate, now=t)
+        self.assertAlmostEqual(est.seconds / (61 * 3 * h), 1, delta=0.15)   # 1 % every 3 h, from 61 %
+        self.assertEqual(page.chart.forecast, ("left", True, BP.future_label(t + est.seconds, t)))
         for idx, title, bars in ((3, "Level · last 90 days · daily low to high", 5),
                                  (4, "Level · last year · weekly low to high", 1)):
             page.range_seg._select(idx)                              # the long views
@@ -346,11 +351,18 @@ class WindowPagesTests(unittest.TestCase):
         page.refresh()
         self.assertIsNone(page.chart.forecast)
         # Health, under the chart: no charge yet, the drain with these settings this week only
-        self.assertEqual(page.health_texts, {"cycles": "0.0", "trend": "8 %/d", "caption": "Fills in week by week"})
-        texts = [page.health.itemcget(i, "text") for i in page.health.find_all() if page.health.type(i) == "text"]
+        self.assertEqual(page.health_texts, {"cycles": "0.0", "lasts": "--", "trend": "8 %/d",
+                                             "caption": "The line fills in week by week"})
+        texts = [page.info.itemcget(i, "text") for i in page.info.find_all() if page.info.type(i) == "text"]
         self.assertIn("Charge cycles", texts)
         self.assertIn("Same settings", texts)
+        page.show_tab("charges")
         self.assertEqual(page.charge_rows, [])
+        texts = [page.info.itemcget(i, "text") for i in page.info.find_all() if page.info.type(i) == "text"]
+        self.assertIn("Last charges", texts)
+        self.assertNotIn("Charge cycles", texts)                      # one at a time
+        page.show_tab("health")
+        self.assertEqual(page.tab_seg._selected_index(), 0)
 
     def test_battery_page_health_line_week_by_week(self):
         app = self.start(FakeMouse())
@@ -367,10 +379,10 @@ class WindowPagesTests(unittest.TestCase):
         app.select_page(A.PAGE_BATTERY)
         page = app.battery_page
         page.refresh()
-        self.assertEqual(page.health_texts["caption"], "Weekly drain · lower is better")
+        self.assertEqual(page.health_texts["caption"], "Weekly drain with your settings · lower is better")
         self.assertEqual(page.health_texts["trend"], "8 → 16 %/d")
-        lines = [i for i in page.health.find_all() if page.health.type(i) == "line"]
-        self.assertEqual(len(page.health.coords(lines[0])), 2 * 3)     # a point a week
+        lines = [i for i in page.info.find_all() if page.info.type(i) == "line"]
+        self.assertEqual(len(page.info.coords(lines[0])), 2 * 3)       # a point a week
 
     def test_battery_page_rated_estimate_has_no_forecast(self):
         app = self.start(FakeMouse())                                # no history: HyperX's rating
@@ -389,6 +401,8 @@ class WindowPagesTests(unittest.TestCase):
             app.toggle_click_filter()
         app._click_filter_blocked(3)
         self.assertIn("3", page.filter_count.cget("text"))
+        page.frame.update_idletasks()                                # every row fits, the count shown too
+        self.assertLessEqual(page.card.winfo_y() + page.card.winfo_reqheight(), page.frame.winfo_height())
         with mock.patch.object(app.click_filter, "stop"):
             app.toggle_click_filter()
         self.assertFalse(page.filter_count.winfo_manager())

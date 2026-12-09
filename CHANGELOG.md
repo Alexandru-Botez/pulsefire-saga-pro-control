@@ -10,10 +10,10 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - **Battery page, drain for each lights setting**: under the Average drain value, three bars for lights off, dim and on, the setting you have now in green and the others gray; the tooltip gives the numbers and how long a charge lasts with each. They fill in as you use each setting.
 - **Battery page, forecast**: past "now" the level chart goes on as a dashed line down to empty (up to full while charging), with a dot where it gets there and the day or time next to it.
 - **Battery page, longer history**: the chart shows 7, 14, 30 or 90 days or a whole year. Over 90 days it has a bar a day, over a year a bar a week, each going from the lowest to the highest level of that day or week (blue if the mouse charged then).
-- **Battery page, Health**: a card under the chart with the charge cycles so far and a line of the drain with the settings you have now, week by week until there are a few months of it, then month by month: rising with the same use means the battery holds less.
+- **Battery page, Health and last charges**: a card under the chart with a switch between *Health* (the charge cycles so far, how long a charge lasts on average, and a line of the drain with the settings you have now, week by week until there are a few months of it, then month by month: rising with the same use means the battery holds less) and *Charges* (the last three: when, from what level, how long they took and lasted).
 
 ### Changed
-- **Battery page, new layout**: the read-outs (now, time left, average drain, last full) are in a column on the left, the chart is larger on the right, with the health card and the last two charges under it.
+- **Battery page, new layout**: the read-outs (now, time left, average drain, last full) are in a column on the left, the chart is larger on the right, with the Health / Charges card under it.
 - **Battery notifications moved to the Settings page** (they are still in the tray icon's menu): the low level (off, 5, 10, 15 %) and *Also when fully charged*.
 - **New fonts**: Inter for words (Inter Display for the big numbers and titles) and JetBrains Mono for numbers that line up, instead of Segoe UI and Consolas. They come with the app (SIL Open Font License, in `saga_pro/fonts`) and are loaded for the app only: nothing is installed in Windows. If they cannot be loaded the app uses Segoe UI and Consolas as before.
 - **Battery time left follows your lights**: each battery reading is now stored with the lights (off, dim, on) and polling rate of that moment, and the time left and the average drain count the time spent with the settings you have now 20 times more than the rest, and recent days more than old ones (a week-old day half as much). Switching the lights off (or on) now shows in the estimate within a percent or two instead of up to two weeks later. History recorded before this counts as unknown settings. The Battery page says which settings the drain is for.
@@ -22,6 +22,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ### Fixed
 - **Lighting**: the speed slider's knob was cut off at the bottom of the panel.
+- **Settings**: with the double-click filter on, its count pushed the last row (the version) out of the page. The DPI indicator's description is shorter and the version is now under *Diagnostics log*.
 
 ## [1.4.1] - 2026-12-03
 

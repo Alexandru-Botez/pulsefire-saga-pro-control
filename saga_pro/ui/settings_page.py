@@ -34,6 +34,7 @@ class SettingsPage:
 
         card = Card(self.frame, ui, width, padx=18, pady=4)
         card.pack(pady=(px(10), 0))
+        self.card = card
         self._inner = width - 36
         body = card.body
         self._first = True
@@ -41,8 +42,7 @@ class SettingsPage:
                   "Start minimized in the tray when you sign in to Windows.",
                   toggle=(app.startup_var, app._on_startup_checkbox))
         self._row(body, "Show DPI changes on screen",
-                  "When the DPI stage changes (DPI button on the mouse, tray), show the new DPI for a moment "
-                  "at the bottom of the screen.",
+                  "Show the new DPI at the bottom of the screen for a moment when the stage changes.",
                   toggle=(app.dpi_overlay_var, app._on_dpi_overlay_switch))
         self._battery_row(body)
         self.filter_desc = self._row(
@@ -52,12 +52,13 @@ class SettingsPage:
             toggle=(app.click_filter_var, app._on_click_filter_switch))
         self.filter_count = make_label(self.filter_desc.master, ui, "", "label", theme.TEXT_2, theme.SURFACE)
         self.filter_count.pack(anchor="w", pady=(px(3), 0))
-        self._row(body, "Diagnostics log",
-                  "What the app did and any errors, in a text file: useful when something goes wrong.",
-                  button=("Open log", app.open_log))
-        about = self._row(body, "Pulsefire Saga Pro Control",
-                          f"Version {__version__} · lightweight NGENUITY replacement · no account, no telemetry.")
-        about.configure(fg=theme.MUTED)
+        log = self._row(body, "Diagnostics log",
+                        "What the app did and any errors, in a text file: useful when something goes wrong.",
+                        button=("Open log", app.open_log))
+        # The version under the last row: its own row did not fit with the filter's count shown
+        make_label(log.master, ui, f"Pulsefire Saga Pro Control {__version__} · lightweight NGENUITY replacement · "
+                                   f"no account, no telemetry", "tiny", theme.MUTED, theme.SURFACE,
+                   anchor="w").pack(anchor="w", pady=(px(6), 0))
         self.refresh()
 
     def _battery_row(self, parent: tk.Widget) -> None:

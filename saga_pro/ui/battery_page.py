@@ -2,9 +2,10 @@
 Battery page. On the left, the read-outs: the level now, time left (or to full), the average
 drain with a bar for each lights setting under it, and the last full charge. On the right, the
 level over the last 7 / 14 / 30 / 90 days or a year, going on past "now" as a dashed forecast
-to empty (or full); under it the battery's health (charge cycles, the drain week by week or
-month by month with the same settings) and the last charges. The battery notifications are on
-the Settings page (and in the tray icon's menu).
+to empty (or full); under it a card with a switch between the battery's health (charge cycles,
+how long a charge lasts, the drain week by week or month by month with the same settings) and
+the last charges. The battery notifications are on the Settings page (and in the tray icon's
+menu).
 
 Everything comes from readings the app makes anyway (battery_estimate.BatteryHistory): nothing
 extra is asked of the mouse.
@@ -33,8 +34,8 @@ LEFT_W = 200                    # the read-outs column
 TILE_H = 66                     # Now, Time left
 DRAIN_H = 122                   # Average drain, with its bars
 FULL_H = 70                     # Last full (whatever is left of the column)
-BOTTOM_H = 128                  # Health and Last charges, under the chart
-CHARGE_ROWS = 2
+BOTTOM_H = 128                  # the Health / Charges card, under the chart
+CHARGE_ROWS = 3
 FORECAST_SHARE = 0.24           # part of the chart width past "now", for the forecast
 LIGHTS = (("off", "Off"), ("dim", "Dim"), ("bright", "On"))   # usage_profile() classes, bar labels
 HEALTH_POINTS = 12              # weeks or months on the health line
@@ -257,28 +258,19 @@ class BatteryPage:
         self.chart = LevelChart(chart_box, ui, right_w - 32, plot_h)
         self.chart.pack(pady=(px(8), 0))
 
-        bottom = tk.Frame(col, bg=theme.BG)
-        bottom.pack(fill="x", pady=(px(GAP), 0))
-        card_w = (right_w - GAP) // 2
-        health_card, health_box = panel(bottom, ui, card_w, BOTTOM_H, padx=14, pady=12)
-        health_card.pack(side="left")
-        self.health = tk.Canvas(health_box, width=px(card_w - 28), height=px(BOTTOM_H - 24), bg=theme.SURFACE,
-                                highlightthickness=0, bd=0)
-        self.health.pack()
-        self.health_texts: Dict[str, str] = {}  # texts shown on the Health card (tests)
-        Tooltip(self.health, ui, lambda: (
-            "Lithium batteries wear slowly with use. Charge cycles add up all the percent charged (two "
-            "charges from 50 % make one). The line is the battery used a day with the settings you have "
-            "now, week by week (month by month once there are a few months): if it rises with the same "
-            "use, the battery holds less."), width=300)
-        charges_card, charges_box = panel(bottom, ui, right_w - GAP - card_w, BOTTOM_H, padx=14, pady=12)
-        charges_card.pack(side="right")
-        self.table = tk.Canvas(charges_box, width=px(right_w - GAP - card_w - 28), height=px(BOTTOM_H - 24),
-                               bg=theme.SURFACE, highlightthickness=0, bd=0)
-        self.table.pack()
-        self.charge_rows: List[tuple] = []      # texts shown (tests)
-        Tooltip(self.table, ui, lambda: "The last charges: when, from what level, how long it took to "
-                                        "charge and how long the charge lasted.", width=300)
+        # Under it: health or the last charges, one at a time (the switch at the top right)
+        info_card, info_box = panel(col, ui, right_w, BOTTOM_H, padx=14, pady=12)
+        info_card.pack(pady=(px(GAP), 0))
+        self.info = tk.Canvas(info_box, width=px(right_w - 28), height=px(BOTTOM_H - 24), bg=theme.SURFACE,
+                              highlightthickness=0, bd=0)
+        self.info.pack()
+        self.tab_var = tk.IntVar(value=0)
+        self.tab_seg = Segmented(info_box, ui, [(0, "Health"), (1, "Charges")], self.tab_var,
+                                 lambda _v: self.refresh(), width=150, height=26)
+        self.tab_seg.place(relx=1.0, x=0, y=0, anchor="ne")
+        self.health_texts: Dict[str, str] = {}  # texts shown on Health (tests)
+        self.charge_rows: List[tuple] = []      # texts shown on Charges (tests)
+        Tooltip(self.info, ui, self._info_tip, width=300)
         self.refresh()
 
     # ---- drawing --------------------------------------------------------------------
@@ -340,8 +332,29 @@ class BatteryPage:
                                             f"{'daily' if per_day == 1 else 'weekly'} low to high")
             series = hist.level_ranges(now, days=days, per_day=per_day)
         self.chart.set_series(series, now, forecast)
-        self._draw_health(hist, now)
-        self._draw_charges(charges[:CHARGE_ROWS], now)
+        if self.tab == "health":
+            self._draw_health(hist, charges, now)
+        else:
+            self._draw_charges(charges[:CHARGE_ROWS], now)
+
+    @property
+    def tab(self) -> str:
+        return "health" if self.tab_var.get() == 0 else "charges"
+
+    def show_tab(self, name: str) -> None:
+        """Health or Charges in the card under the chart, as a click on the switch."""
+        self.tab_var.set(0 if name == "health" else 1)
+        self.tab_seg.refresh()
+        self.refresh()
+
+    def _info_tip(self) -> str:
+        if self.tab == "charges":
+            return ("The last charges: when, from what level to what level, how long it took to charge and "
+                    "how long the charge lasted.")
+        return ("Lithium batteries wear slowly with use. Charge cycles add up all the percent charged (two "
+                "charges from 50 % make one). The line is the battery used a day with the settings you have "
+                "now, week by week (month by month once there are a few months): if it rises with the same "
+                "use, the battery holds less.")
 
     def _show_estimate(self, est: Optional[Estimate]) -> None:
         if est is None:
@@ -399,15 +412,19 @@ class BatteryPage:
 
     # ---- health: cycles and the drain with the same settings over time ------------------
 
-    def _draw_health(self, hist, now: float) -> None:
-        c, ui, px = self.health, self.ui, self.ui.px
+    def _draw_health(self, hist, charges: List[Charge], now: float) -> None:
+        """Charge cycles and how long a charge lasts; under them the drain with the settings of
+        now, week by week until there are a few months of it, then month by month."""
+        c, ui, px = self.info, self.ui, self.ui.px
         c.delete("all")
         w, h = int(c.cget("width")), int(c.cget("height"))
         cycles = hist.charge_cycles()
-        c.create_text(0, px(7), text="Charge cycles", anchor="w", font=ui.font("label"), fill=theme.MUTED)
-        c.create_text(0, px(30), text=f"{cycles:.1f}", anchor="w", font=ui.font("big"), fill=theme.TEXT)
-        c.create_text(w, px(7), text="Same settings", anchor="e", font=ui.font("label"), fill=theme.MUTED)
-        # Week by week until there are a few months, then month by month
+        lasted = [ch.lasted for ch in charges if ch.lasted is not None]
+        lasts = short_duration(sum(lasted) / len(lasted)) if lasted else "--"
+        for x, label, value in ((0, "Charge cycles", f"{cycles:.1f}"), (px(120), "A charge lasts", lasts)):
+            c.create_text(x, px(7), text=label, anchor="w", font=ui.font("label"), fill=theme.MUTED)
+            c.create_text(x, px(31), text=value, anchor="w", font=ui.font("big"),
+                          fill=theme.MUTED if value == "--" else theme.TEXT)
         period, word = 30, "Monthly"
         pts: List[Tuple[int, float]] = []
         if hist.profile:
@@ -417,51 +434,56 @@ class BatteryPage:
                 period, word = 7, "Weekly"
                 weeks = hist.drain_by_period(now, hist.profile, 7, HEALTH_POINTS)
                 pts = [(k, v) for k, (_t, v) in enumerate(weeks) if v is not None]
-        y0, y1 = px(48), px(76)
         if pts:
             first, last = pts[0][1], pts[-1][1]
             trend = f"{first:.0f} → {last:.0f} %/d" if len(pts) > 1 else f"{last:.0f} %/d"
             rising = len(pts) > 1 and last > first * 1.15
         else:
             trend, rising = "--", False
-        c.create_text(w, px(28), text=trend, anchor="e", font=ui.font("body"),
+        # "Same settings 15 → 13 %/d", then the line to the right edge
+        y_row = px(67)
+        c.create_text(0, y_row, text="Same settings", anchor="w", font=ui.font("label"), fill=theme.MUTED)
+        x = ui.measure("Same settings", "label") + px(8)
+        c.create_text(x, y_row, text=trend, anchor="w", font=ui.font("body"),
                       fill=theme.WARNING if rising else (theme.TEXT if pts else theme.MUTED))
+        x0, x1 = x + ui.measure(trend, "body") + px(16), w - px(4)
+        y0, y1 = y_row - px(9), y_row + px(9)
+        r = px(2.5)
         if len(pts) > 1:
             lo, hi = min(v for _k, v in pts), max(v for _k, v in pts)
             span = (hi - lo) or 1.0
             k0, k1 = pts[0][0], pts[-1][0]
             xy: List[float] = []
             for k, v in pts:
-                xy += [px(2) + (w - px(4)) * (k - k0) / (k1 - k0), y1 - (y1 - y0) * (v - lo) / span]
+                xy += [x0 + (x1 - x0) * (k - k0) / (k1 - k0), y1 - (y1 - y0) * (v - lo) / span]
             c.create_line(*xy, fill=theme.INFO, width=max(1, px(2)), capstyle="round", joinstyle="round")
-            r = px(2.5)
             c.create_oval(xy[-2] - r, xy[-1] - r, xy[-2] + r, xy[-1] + r, width=0, fill=theme.INFO)
         else:                     # one point or none: where the line will be, until there is one
-            ym = (y0 + y1) / 2
-            c.create_line(px(2), ym, w - px(2), ym, fill=theme.TRACK, dash=(2, 4))
+            c.create_line(x0, y_row, x1, y_row, fill=theme.TRACK, dash=(2, 4))
             if pts:
-                r = px(2.5)
-                c.create_oval(w - px(2) - r, ym - r, w - px(2) + r, ym + r, width=0, fill=theme.INFO)
-        caption = f"{word} drain · lower is better" if len(pts) > 1 else "Fills in week by week"
+                c.create_oval(x1 - r, y_row - r, x1 + r, y_row + r, width=0, fill=theme.INFO)
+        caption = (f"{word} drain with your settings · lower is better" if len(pts) > 1
+                   else "The line fills in week by week")
         c.create_text(0, h - px(6), text=caption, anchor="w", font=ui.font("label"), fill=theme.MUTED)
-        self.health_texts = {"cycles": f"{cycles:.1f}", "trend": trend, "caption": caption}
+        self.health_texts = {"cycles": f"{cycles:.1f}", "lasts": lasts, "trend": trend, "caption": caption}
 
     # ---- the last charges -------------------------------------------------------------
 
     def _draw_charges(self, charges: List[Charge], now: float) -> None:
-        """Two lines a charge: the day and the levels, then how long it took and lasted."""
-        c, ui, px = self.table, self.ui, self.ui.px
+        """A line a charge: the day, the levels, how long it took and how long it lasted."""
+        c, ui, px = self.info, self.ui, self.ui.px
         c.delete("all")
         w = int(c.cget("width"))
         c.create_text(0, px(7), text="Last charges", anchor="w", font=ui.font("label"), fill=theme.MUTED)
         self.charge_rows = []
         if not charges:
-            c.create_text(0, px(34), anchor="nw", font=ui.font("small"), fill=theme.MUTED, width=w,
+            c.create_text(0, px(40), anchor="w", font=ui.font("small"), fill=theme.MUTED,
                           text="No charge recorded yet: this fills in as you use the mouse.")
             return
         for i, ch in enumerate(charges):
-            y = px(18 + i * 43)
+            y = px(30 + i * 24)                   # under the switch
             c.create_line(0, y, w, y, fill=theme.HAIRLINE)
+            yc = y + px(12)
             if ch.took is None and ch.unplugged is None:
                 took, lasted = "Charging", "—"
             else:
@@ -470,9 +492,9 @@ class BatteryPage:
                     f"{short_duration(now - ch.unplugged)} so far" if ch.unplugged is not None else "—")
             row = (day_label(ch.start, now), f"{ch.from_level}% → {ch.to_level}%", took, lasted)
             self.charge_rows.append(row)
-            c.create_text(0, y + px(12), text=row[0], anchor="w", font=ui.font("label"), fill=theme.TEXT_2)
-            c.create_text(w, y + px(12), text=row[1], anchor="e", font=ui.font("mono"), fill=theme.TEXT)
-            c.create_text(0, y + px(30), text="Charging" if took == "Charging" else f"took {took}", anchor="w",
-                          font=ui.font("label"), fill=theme.MUTED)
-            c.create_text(w, y + px(30), text=f"lasted {lasted}" if lasted != "—" else "", anchor="e",
-                          font=ui.font("label"), fill=theme.MUTED)
+            c.create_text(0, yc, text=row[0], anchor="w", font=ui.font("label"), fill=theme.TEXT_2)
+            c.create_text(px(84), yc, text=row[1], anchor="w", font=ui.font("mono"), fill=theme.TEXT)
+            c.create_text(px(214), yc, text="Charging" if took == "Charging" else f"took {took}", anchor="w",
+                          font=ui.font("label"), fill=theme.INFO if took == "Charging" else theme.MUTED)
+            if lasted != "—":
+                c.create_text(w, yc, text=f"lasted {lasted}", anchor="e", font=ui.font("label"), fill=theme.MUTED)
