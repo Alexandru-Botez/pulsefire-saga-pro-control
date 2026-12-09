@@ -23,6 +23,7 @@ Nothing extra is asked of the mouse: it uses the battery readings the app makes 
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import statistics
@@ -36,8 +37,8 @@ from .device.protocol import ChargeStatus
 from .lighting import config_dir
 
 FILE_NAME = "battery_history.json"
-KEEP_SECONDS = 365 * 86400           # history kept on disk: a year (one line per percent)
-KEEP_ENTRIES = 20000
+KEEP_SECONDS = 5 * 365 * 86400       # history kept on disk: 5 years (one line per percent, ~200 KB a year)
+KEEP_ENTRIES = 100000                # ...and at most this many lines (~4 MB), whatever the use
 HALF_LIFE_S = 7 * 86400              # discharging speed: a day a week old counts half as much
 WEIGHT_UNKNOWN = 0.25                # time recorded before the settings were (older versions)
 WEIGHT_OTHER = 0.05                  # time with other lights or polling rate than now
@@ -174,6 +175,7 @@ class BatteryHistory:
         self.profile: Optional[str] = None        # usage_profile() now, set by the app
         self._last_seen: Optional[tuple] = None   # (time, level, kind) of the last reading this run
         self._unsaved = False                     # the last save failed: try again
+        self._cache: Dict[str, tuple] = {}        # name -> (state of the history, what was worked out)
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -260,8 +262,25 @@ class BatteryHistory:
         return low
 
     def entries(self) -> List[list]:
+        """The readings now, oldest first. The list is a copy, the readings in it are not: they
+        are never changed once written, and must not be."""
         with self._lock:
-            return [list(e) for e in self._entries]
+            return list(self._entries)
+
+    def _cached(self, name: str, entries: List[list], work):
+        """work(entries), kept until the history changes. Readings are only added at the end and
+        dropped from the start, so their count, the first and the last say whether it did (five
+        years of readings take a while to go through on every refresh)."""
+        key = (len(entries), entries[0][0] if entries else None, tuple(entries[-1][:3]) if entries else None)
+        hit = self._cache.get(name)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+        value = work(entries)
+        self._cache[name] = (key, value)
+        return value
+
+    def _steps(self, entries: List[list]) -> List[Tuple[float, float, int, Optional[str]]]:
+        return self._cached("drain_steps", entries, self._drain_steps)
 
     def level_curve(self, start: float, end: float, n: int
                     ) -> List[Tuple[float, Optional[float], Optional[float], Optional[float], bool]]:
@@ -293,7 +312,7 @@ class BatteryHistory:
             return entries[j + 1][2] in (CHARGING, FULL) or entries[j + 1][1] > entries[j][1]
 
         width = (end - start) / n
-        j = -1
+        j = bisect.bisect_right(entries, start, key=lambda e: e[0]) - 1     # the last reading at or before start
         for k in range(n):
             t0 = start + k * width
             t1, tc = t0 + width, t0 + width / 2
@@ -331,7 +350,10 @@ class BatteryHistory:
 
     def charges(self, limit: Optional[int] = 5) -> List[Charge]:
         """The last `limit` charges, newest first."""
-        entries = self.entries()
+        return self._cached("charges", self.entries(), self._all_charges)[:limit]
+
+    @staticmethod
+    def _all_charges(entries: List[list]) -> List[Charge]:
         sessions: List[Tuple[int, int]] = []      # [first, last] entry index of each charge
         i = 0
         while i < len(entries):
@@ -355,7 +377,7 @@ class BatteryHistory:
             lasted = (entries[nxt][0] - unplugged) if (nxt is not None and unplugged is not None) else None
             out.append(Charge(run[0][0], run[0][1], top, None if still else reached - run[0][0],
                               unplugged, lasted))
-        return list(reversed(out))[:limit]
+        return list(reversed(out))
 
     @staticmethod
     def _runs(entries: List[list], kind: str) -> List[List[list]]:
@@ -388,9 +410,20 @@ class BatteryHistory:
                                    profile: Optional[str] = None) -> Optional[float]:
         """Seconds per percent while discharging, each step weighted by how recent it is and
         whether the settings then were the ones of now."""
+        steps = self._steps(entries)
+        if steps and now >= steps[-1][1]:
+            # Every step in the past: time going on halves all the weights alike and the ratio
+            # stays, so it is worked out once for these readings (at the end of the last step)
+            return self._cached(f"per_pct {profile}", entries,
+                                lambda _e: self._per_pct(steps, steps[-1][1], profile))
+        return self._per_pct(steps, now, profile)
+
+    @staticmethod
+    def _per_pct(steps: List[Tuple[float, float, int, Optional[str]]], now: float,
+                 profile: Optional[str]) -> Optional[float]:
         drop = span = 0.0              # all of it, unweighted: is there enough data at all?
         w_drop = w_span = 0.0
-        for t0, t1, dl, then in self._drain_steps(entries):
+        for t0, t1, dl, then in steps:
             drop += dl
             span += t1 - t0
             like = 1.0 if (then is not None and then == profile) else (
@@ -408,8 +441,16 @@ class BatteryHistory:
         """Percent used per day with each of the settings seen (only time recorded with that
         setting, recent days counting more), for those with enough data: {"off/std": 9.1, ...}."""
         now = time.time() if now is None else now
+        entries = self.entries()
+        steps = self._steps(entries)
+        if steps and now >= steps[-1][1]:          # as in _discharge_seconds_per_pct: the same from now on
+            return dict(self._cached("by_profile", entries, lambda _e: self._by_profile(steps, steps[-1][1])))
+        return self._by_profile(steps, now)
+
+    @staticmethod
+    def _by_profile(steps: List[Tuple[float, float, int, Optional[str]]], now: float) -> Dict[str, float]:
         sums: Dict[str, List[float]] = {}          # profile -> [drop, span, weighted drop, weighted span]
-        for t0, t1, dl, then in self._drain_steps(self.entries()):
+        for t0, t1, dl, then in steps:
             if then is None:
                 continue
             acc = sums.setdefault(then, [0.0, 0.0, 0.0, 0.0])
@@ -435,7 +476,7 @@ class BatteryHistory:
         block = days * 86400.0
         start = now - count * block
         acc = [[0.0, 0.0] for _ in range(count)]
-        for t0, t1, dl, then in self._drain_steps(self.entries()):
+        for t0, t1, dl, then in self._steps(self.entries()):
             if profile is not None and then != profile:
                 continue
             k = int(((t0 + t1) / 2 - start) // block)

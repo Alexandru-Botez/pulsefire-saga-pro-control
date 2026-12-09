@@ -110,12 +110,43 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual(hist.drain_by_profile(now=T0 + 10 * H), {})
         self.assertTrue(all(v is None for _t, v in hist.drain_by_month(T0 + 10 * H, "off/std", 1)))
 
-    def test_a_year_is_kept(self):
+    def test_five_years_are_kept(self):
         self.hist.record(90, D, T0)
-        self.hist.record(89, D, T0 + 200 * 86400)       # 200 days later: still there
+        self.hist.record(89, D, T0 + 4 * 365 * 86400)   # 4 years later: still there
         self.assertEqual(len(B.BatteryHistory(self.path).entries()), 2)
-        self.hist.record(88, D, T0 + 400 * 86400)       # over a year: the first one goes
+        self.hist.record(88, D, T0 + 5 * 365 * 86400 + 86400)   # over 5 years: the first one goes
         self.assertEqual([e[1] for e in B.BatteryHistory(self.path).entries()], [89, 88])
+
+    def test_worked_out_once_for_each_reading(self):
+        """Five years of readings take a while to go through: the drain is worked out again
+        only when a reading comes, and time going on alone does not change it."""
+        self.hist.profile = B.usage_profile(False, 0, 1000)
+        self.feed.run(100, 80, 3 * H, D)                # 8 % a day
+        self.hist.profile = B.usage_profile(True, 100, 1000)
+        self.feed.run(80, 70, 1 * H, D)                 # lights on: 24 % a day
+        t = self.feed.t
+        steps = self.hist._drain_steps(self.hist.entries())
+        later = t + 3 * 86400
+        for now in (t, later):                          # as worked out from scratch, at either time
+            self.assertAlmostEqual(self.hist.estimate(70, D, now=now).seconds,
+                                   70 * self.hist._per_pct(steps, now, self.hist.profile), delta=1)
+            by = self.hist.drain_by_profile(now=now)
+            for prof, rate in self.hist._by_profile(steps, now).items():
+                self.assertAlmostEqual(by[prof], rate, places=6)
+        with mock.patch.object(self.hist, "_drain_steps", side_effect=AssertionError("worked out again")):
+            self.hist.estimate(70, D, now=later)        # nothing new: from what was kept
+            self.hist.drain_per_day(later)
+            self.hist.drain_by_profile(later)
+            self.hist.charges()
+        before = self.hist.drain_by_profile(later)
+        before["off/std"] = 0                           # a copy each time
+        self.assertNotEqual(self.hist.drain_by_profile(later)["off/std"], 0)
+        copy = self.hist.entries()
+        copy.append([later, 1, "d", 1])                 # a copy of the list
+        self.assertEqual(len(self.hist.entries()), len(copy) - 1)
+        rate = self.hist.drain_by_profile(later)["bright/std"]
+        self.feed.run(70, 60, 0.5 * H, D)               # a new reading: worked out again
+        self.assertGreater(self.hist.drain_by_profile(self.feed.t)["bright/std"], rate)
 
     def test_drain_for_each_setting(self):
         self.hist.profile = B.usage_profile(False, 0, 1000)
