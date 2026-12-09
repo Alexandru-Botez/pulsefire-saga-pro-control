@@ -10,7 +10,7 @@ A lightweight Windows replacement for HyperX NGENUITY, made for the **HyperX Pul
 - **Polling rate**: 125 to 4000 Hz.
 - **Lighting**: 7 effects, brightness and presets, previewed live on the mouse.
 - **Save to mouse**: settings stay in the mouse's memory, even with the app closed.
-- **Battery**: tray icon that fills with the charge, time left and time to full, history chart with a forecast to empty (or full), how much each lights setting uses, battery health (charge cycles, how long a charge lasts, drain month by month), notifications when low or full.
+- **Battery**: tray icon that fills with the charge, time left and time to full, history chart (7 days to a year) with a forecast to empty (or full), how much each lights setting uses, battery health (charge cycles, drain week by week and month by month), the last charges, notifications when low or full (Settings page and tray menu).
 - **On-screen DPI** when you press the mouse's DPI button.
 - **Double-click filter** for a worn switch.
 - **Light**: about 55 MB of memory, no CPU while in the tray.
@@ -21,7 +21,7 @@ Requires Windows 10/11 and [Python 3.12+](https://www.python.org/downloads/windo
 1. Download `PulsefireSagaProControl-<version>.zip` from the [latest release](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/latest) and extract it.
 2. Double-click **`PulsefireSagaPro.pyw`**. It adds a shortcut with the app icon to the Start menu: use that from then on.
 
-Closing the window keeps the app in the tray; right-click the tray icon > **Exit** to quit. **Start with Windows** is on the Settings page.
+Closing the window keeps the app in the tray; right-click the tray icon > **Exit** to quit. **Start with Windows** and the battery notifications are on the Settings page.
 
 ## Use
 - **Pages**: Performance, Lighting, Battery, Settings (`Ctrl+1`–`Ctrl+4`).

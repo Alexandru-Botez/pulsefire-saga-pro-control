@@ -10,6 +10,7 @@ from saga_pro.battery_estimate import BatteryHistory
 from saga_pro.device.protocol import ChargeStatus
 from saga_pro.ui import motion
 from saga_pro.ui import tray_panel as TP
+from saga_pro.ui import battery_page as BP
 from saga_pro.ui.dpi_scale import DpiScale
 from saga_pro.ui.widgets import Ui
 from tests import test_ui
@@ -332,23 +333,44 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual((bars["dim"], bars["off"][1], bars["bright"][1]), ((None, False), True, False))
         self.assertEqual(page.drain_tile.texts[2], "Lights off")
         self.assertIn("Lights on: 24 %/day", page._drain_tip())
-        # ~7.6 days to empty, past the 30 % of 14 days ahead: the line leaves the chart
-        kind, reached, label = page.chart.forecast
-        self.assertEqual((kind, reached), ("left", False))
-        self.assertTrue(label.startswith("Empty ") and label.endswith("→"), label)
-        page.range_seg._select(2)                                    # 30 days: 9 days ahead, it gets there
-        self.assertEqual(page.chart.forecast[:2], ("left", True))
+        # ~7.6 days to empty: the dashed line goes to 0 % with the day next to it
+        empty = time.time() + 61 * 3 * h                           # 1 % every 3 h, from 61 %
+        self.assertEqual(page.chart.forecast, ("left", True, BP.future_label(empty, time.time())))
+        for idx, title, bars in ((3, "Level · last 90 days · daily low to high", 5),
+                                 (4, "Level · last year · weekly low to high", 1)):
+            page.range_seg._select(idx)                              # the long views
+            self.assertEqual(page.chart_title.cget("text"), title)
+            self.assertGreaterEqual(page.chart.bars, bars)
+            self.assertEqual(page.chart.forecast[:2], ("left", True))
         show(self, app, 61, ChargeStatus.CHARGING)                   # no charge speed known yet
         page.refresh()
         self.assertIsNone(page.chart.forecast)
-        # Health: the card's other tab
-        self.assertEqual(page.tab, "charges")
-        page.show_tab("health")
-        self.assertEqual(page.health_texts, {"cycles": "0.0", "lasts": "--", "trend": "learning"})
-        texts = [page.table.itemcget(i, "text") for i in page.table.find_all() if page.table.type(i) == "text"]
+        # Health, under the chart: no charge yet, the drain with these settings this week only
+        self.assertEqual(page.health_texts, {"cycles": "0.0", "trend": "8 %/d", "caption": "Fills in week by week"})
+        texts = [page.health.itemcget(i, "text") for i in page.health.find_all() if page.health.type(i) == "text"]
         self.assertIn("Charge cycles", texts)
-        page.show_tab("charges")
+        self.assertIn("Same settings", texts)
         self.assertEqual(page.charge_rows, [])
+
+    def test_battery_page_health_line_week_by_week(self):
+        app = self.start(FakeMouse())
+        now = time.time()
+        hist = app.battery_history
+        h = 3600
+        with hist._lock:      # lights off three weeks: 8 % a day, then 12, then 16; a charge between
+            hist._entries = []
+            for week, per_pct in enumerate((3 * h, 2 * h, 1.5 * h)):
+                t0 = now - (3 - week) * 7 * 86400 + 3600
+                hist._entries += [[t0 + k * per_pct, 100 - k, "d", 1, "off/std"] for k in range(30)]
+                hist._entries += [[t0 + 30 * per_pct + 60, 100, "f", 1, "off/std"]]
+        hist.profile = "off/std"
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        page.refresh()
+        self.assertEqual(page.health_texts["caption"], "Weekly drain · lower is better")
+        self.assertEqual(page.health_texts["trend"], "8 → 16 %/d")
+        lines = [i for i in page.health.find_all() if page.health.type(i) == "line"]
+        self.assertEqual(len(page.health.coords(lines[0])), 2 * 3)     # a point a week
 
     def test_battery_page_rated_estimate_has_no_forecast(self):
         app = self.start(FakeMouse())                                # no history: HyperX's rating

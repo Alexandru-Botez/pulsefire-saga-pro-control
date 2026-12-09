@@ -1,6 +1,7 @@
 """
-Settings page: start with Windows, the on-screen DPI indicator, the double-click filter, the
-diagnostics log and the version. Each switch is bound to the same variable as the tray panel's.
+Settings page: start with Windows, the on-screen DPI indicator, the battery notifications, the
+double-click filter, the diagnostics log and the version. Each switch is bound to the same
+variable as the tray panel's (the battery notifications are also in the tray icon's menu).
 """
 
 from __future__ import annotations
@@ -10,14 +11,16 @@ from typing import TYPE_CHECKING, Callable, Optional
 
 from . import theme
 from ..click_filter import REPRESS_MS
+from ..settings import LOW_ALERT_CHOICES
 from ..version import __version__
 from .performance_page import page_title
-from .widgets import Button, Card, Toggle, Ui, make_label
+from .widgets import Button, Card, Segmented, Toggle, Tooltip, Ui, make_label
 
 if TYPE_CHECKING:
     from ..app import SagaProApp
 
-ROW_PAD = 12
+ROW_PAD = 9
+ALERT_SEG_W = 196
 
 
 class SettingsPage:
@@ -41,6 +44,7 @@ class SettingsPage:
                   "When the DPI stage changes (DPI button on the mouse, tray), show the new DPI for a moment "
                   "at the bottom of the screen.",
                   toggle=(app.dpi_overlay_var, app._on_dpi_overlay_switch))
+        self._battery_row(body)
         self.filter_desc = self._row(
             body, "Double-click filter",
             f"For a worn switch that clicks twice when pressed once: a second click less than {REPRESS_MS:.0f} ms "
@@ -55,6 +59,44 @@ class SettingsPage:
                           f"Version {__version__} · lightweight NGENUITY replacement · no account, no telemetry.")
         about.configure(fg=theme.MUTED)
         self.refresh()
+
+    def _battery_row(self, parent: tk.Widget) -> None:
+        """Battery notifications: the low level (off, 5, 10, 15 %) and when fully charged."""
+        ui, px, app = self.ui, self.ui.px, self.app
+        self.alert_var = tk.IntVar(value=app.settings.get("low_battery_alert"))
+        self.full_var = tk.BooleanVar(value=app.settings.get("full_charge_alert"))
+        tk.Frame(parent, bg=theme.HAIRLINE, height=max(1, px(1))).pack(fill="x")
+        row = tk.Frame(parent, bg=theme.SURFACE)
+        row.pack(fill="x", pady=px(ROW_PAD))
+        self.alert_seg = Segmented(row, ui, [(p, f"{p}%" if p else "Off") for p in LOW_ALERT_CHOICES],
+                                   self.alert_var, self._on_alert, width=ALERT_SEG_W, height=28)
+        self.alert_seg.pack(side="right", anchor="n")
+        Tooltip(self.alert_seg, ui, lambda: "A Windows notification when the battery drops to this level.")
+        holder = tk.Frame(row, bg=theme.SURFACE)
+        holder.pack(side="left", fill="x", expand=True)
+        make_label(holder, ui, "Battery notifications", "body", theme.TEXT, theme.SURFACE).pack(anchor="w")
+        make_label(holder, ui, "A Windows notification when the battery gets low (the level on the right).",
+                   "tiny", theme.MUTED, theme.SURFACE, justify="left", anchor="w",
+                   wraplength=px(self._inner - ALERT_SEG_W - 40)).pack(anchor="w", pady=(px(2), 0))
+        full = tk.Frame(holder, bg=theme.SURFACE)
+        full.pack(anchor="w", pady=(px(6), 0))
+        Toggle(full, ui, self.full_var, self._on_full, width=26, height=14).pack(side="left")
+        lbl = make_label(full, ui, "Also when fully charged", "label", theme.TEXT_2, theme.SURFACE, cursor="hand2")
+        lbl.pack(side="left", padx=(px(8), 0))
+        lbl.bind("<Button-1>", lambda e: (self.full_var.set(not self.full_var.get()), self._on_full()))
+
+    def _on_alert(self, pct: int) -> None:
+        self.app.set_low_alert(pct)
+
+    def _on_full(self) -> None:
+        if bool(self.full_var.get()) != self.app.settings.get("full_charge_alert"):
+            self.app.toggle_full_alert()
+
+    def sync_alerts(self) -> None:
+        """The battery notifications changed (here or in the tray menu)."""
+        self.alert_var.set(self.app.settings.get("low_battery_alert"))
+        self.alert_seg.refresh()
+        self.full_var.set(self.app.settings.get("full_charge_alert"))
 
     def _row(self, parent: tk.Widget, title: str, desc: str,
              toggle: Optional[tuple] = None, button: Optional[tuple] = None) -> tk.Label:

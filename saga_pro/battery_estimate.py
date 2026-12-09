@@ -291,6 +291,36 @@ class BatteryHistory:
             out.append((t0, level, charging))
         return out
 
+    def level_ranges(self, now: Optional[float] = None, days: int = 90, per_day: float = 1
+                     ) -> List[Tuple[float, Optional[int], Optional[int], bool]]:
+        """Like level_series, for the long views (a bar a day or a week): (slot start, lowest
+        level, highest level, charged during the slot), the level carried in from before the
+        slot included. (None, None) before the history starts."""
+        now = time.time() if now is None else now
+        entries = self.entries()
+        step = 86400.0 / per_day
+        start = now - days * 86400.0
+        out: List[Tuple[float, Optional[int], Optional[int], bool]] = []
+        i = 0
+        level: Optional[int] = None
+        kind = ""
+        while i < len(entries) and entries[i][0] < start:
+            level, kind = entries[i][1], entries[i][2]
+            i += 1
+        for k in range(max(1, int(round(days * per_day)))):
+            t0 = start + k * step
+            t1 = t0 + step
+            charging = kind == CHARGING
+            lo = hi = level
+            while i < len(entries) and entries[i][0] < t1:
+                level, kind = entries[i][1], entries[i][2]
+                charging = charging or kind == CHARGING
+                lo = level if lo is None else min(lo, level)
+                hi = level if hi is None else max(hi, level)
+                i += 1
+            out.append((t0, lo, hi, charging))
+        return out
+
     def drain_per_day(self, now: Optional[float] = None) -> Optional[float]:
         """Percent used per day, weighted like the time left: recent days and the settings of
         now count the most (None: not enough data yet)."""
@@ -402,15 +432,20 @@ class BatteryHistory:
         """Percent used per day in each 30-day block, oldest first: (block start, %/day or None
         without enough data). With `profile`, only time with those settings: the same use month
         after month, so a rising drain means the battery is wearing."""
+        return self.drain_by_period(now, profile, 30, months)
+
+    def drain_by_period(self, now: Optional[float] = None, profile: Optional[str] = None,
+                        days: int = 7, count: int = 12) -> List[Tuple[float, Optional[float]]]:
+        """drain_by_month with blocks of `days` (7: week by week)."""
         now = time.time() if now is None else now
-        block = 30 * 86400.0
-        start = now - months * block
-        acc = [[0.0, 0.0] for _ in range(months)]
+        block = days * 86400.0
+        start = now - count * block
+        acc = [[0.0, 0.0] for _ in range(count)]
         for t0, t1, dl, then in self._drain_steps(self.entries()):
             if profile is not None and then != profile:
                 continue
             k = int(((t0 + t1) / 2 - start) // block)
-            if 0 <= k < months:
+            if 0 <= k < count:
                 acc[k][0] += dl
                 acc[k][1] += t1 - t0
         return [(start + k * block, 86400.0 * d / sp if d >= MIN_DROP_PCT and sp >= MIN_SPAN_S else None)

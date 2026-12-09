@@ -547,7 +547,7 @@ class AppTests(unittest.TestCase):
         app = self.start(FakeMouse())
         log = self.start_log()
         app.tray.notify.assert_not_called()                           # 76 %: nothing to say
-        self.assertEqual(app.battery_page.alert_var.get(), 10)        # default
+        self.assertEqual(app.settings_page.alert_var.get(), 10)       # default
         self.show_battery(app, 11, ChargeStatus.NOT_CHARGING)
         app.tray.notify.assert_not_called()
         self.show_battery(app, 10, ChargeStatus.NOT_CHARGING)
@@ -625,7 +625,7 @@ class AppTests(unittest.TestCase):
 
     def test_alert_level_chosen_in_the_window_is_kept(self):
         app = self.start(FakeMouse())
-        page = app.battery_page
+        page = app.settings_page                                      # Settings, Battery notifications
         self.assertEqual([t for _, t in page.alert_seg._opts], ["Off", "5%", "10%", "15%"])
         self.assertEqual((page.alert_var.get(), page.full_var.get()), (10, True))
         page.alert_seg._select(3)                                     # 15 %, as a click on it
@@ -640,8 +640,8 @@ class AppTests(unittest.TestCase):
     def test_alerts_off(self):
         app = self.start(FakeMouse())
         app.set_low_alert(0)                                          # as from the tray menu
-        self.assertEqual(app.battery_page.alert_var.get(), 0)         # the Battery page follows
-        self.assertEqual(app.battery_page.alert_seg._selected_index(), 0)
+        self.assertEqual(app.settings_page.alert_var.get(), 0)        # the Settings page follows
+        self.assertEqual(app.settings_page.alert_seg._selected_index(), 0)
         self.show_battery(app, 3, ChargeStatus.NOT_CHARGING)
         app.tray.notify.assert_not_called()
 
@@ -652,7 +652,7 @@ class AppTests(unittest.TestCase):
         app.tray.notify.assert_called_once_with("Mouse fully charged", "100% · you can unplug the cable.")
         app.toggle_full_alert()
         self.assertFalse(app._build_tray_menu_spec().full_alert)
-        self.assertFalse(app.battery_page.full_var.get())
+        self.assertFalse(app.settings_page.full_var.get())
         self.show_battery(app, 98, ChargeStatus.NOT_CHARGING)
         self.show_battery(app, 99, ChargeStatus.CHARGING)
         self.show_battery(app, 100, ChargeStatus.FULLY_CHARGED)

@@ -140,12 +140,34 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertIsNone(months[1][1])                 # nothing that month
         self.assertAlmostEqual(months[2][1], 24, delta=1)
 
+    def test_drain_week_by_week(self):
+        self.hist.profile = "off/std"
+        self.feed.run(100, 90, 3 * H, D)                # 8 % a day
+        self.feed.run(90, 100, 60, C)
+        self.feed.wait(7 * 86400)
+        self.feed.run(100, 90, 2 * H, D)                # a week later: 12 % a day
+        weeks = self.hist.drain_by_period(now=self.feed.t, profile="off/std", days=7, count=3)
+        self.assertEqual(len(weeks), 3)
+        self.assertIsNone(weeks[0][1])                  # before the history
+        self.assertAlmostEqual(weeks[1][1], 8, delta=0.5)
+        self.assertAlmostEqual(weeks[2][1], 12, delta=0.5)
+        self.assertEqual(self.hist.drain_by_period(self.feed.t, "dim/std", 7, 3), [(w[0], None) for w in weeks])
+
     def test_charge_cycles_add_up_the_percent_charged(self):
         self.assertEqual(self.hist.charge_cycles(), 0)
         for low in (50, 40):                            # 50 % and then 60 % charged: 1.1 cycles
             self.feed.run(100, low, 1 * H, D)
             self.feed.run(low, 100, 60, C)
         self.assertAlmostEqual(self.hist.charge_cycles(), 1.1, places=2)
+
+    def test_level_ranges_low_to_high(self):
+        self.feed.run(90, 60, 1 * H, D)                 # 30 h: 90 -> 60
+        self.feed.run(60, 80, 60, C)                    # then charged to 80
+        days = self.hist.level_ranges(self.feed.t, days=3, per_day=1)   # days ending now: 30 h 20 min of data
+        self.assertEqual([d[1:] for d in days], [(None, None, False),   # before the history
+                                                 (84, 90, False),       # the first 6.7 h
+                                                 (60, 84, True)])       # down to 60, charged back to 80
+        self.assertEqual(self.hist.level_ranges(self.feed.t, days=4, per_day=1)[0][1:3], (None, None))
 
     def test_level_series_a_bar_a_week(self):
         self.assertEqual(len(self.hist.level_series(T0, days=364, per_day=1 / 7)), 52)

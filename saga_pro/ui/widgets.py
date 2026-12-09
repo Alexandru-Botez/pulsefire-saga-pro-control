@@ -1090,18 +1090,21 @@ class Tile(tk.Canvas):
     """Read-out panel: a small label, a big value and one line under it."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = 76,
-                 bg: str = theme.BG, fill: str = theme.SURFACE) -> None:
+                 bg: str = theme.BG, fill: str = theme.SURFACE, text_height: Optional[int] = None) -> None:
+        """`text_height`: lay the label, value and line out as in a tile that tall, at the top
+        (the rest of the tile is for something drawn under them)."""
         self.ui = ui
         w, h = ui.px(width), ui.px(height)
+        th = ui.px(text_height) if text_height else h
         super().__init__(parent, width=w, height=h, bg=bg, highlightthickness=0, bd=0)
         self.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, ui.px(6), fill, bg, theme.BORDER,
                                                             max(1, ui.px(1))))
         x = ui.px(12)
         self._label = self.create_text(x, ui.px(15), anchor="w", text=label, font=ui.font("label"),
                                        fill=theme.MUTED)
-        self._value = self.create_text(x, h / 2 + ui.px(1), anchor="w", text="--", font=ui.font("big"),
+        self._value = self.create_text(x, th / 2 + ui.px(1), anchor="w", text="--", font=ui.font("big"),
                                        fill=theme.MUTED)
-        self._sub = self.create_text(x, h - ui.px(14), anchor="w", text="", font=ui.font("label"),
+        self._sub = self.create_text(x, th - ui.px(14), anchor="w", text="", font=ui.font("label"),
                                      fill=theme.MUTED)
 
     def set(self, value: str, sub: str = "", color: str = theme.TEXT, label: Optional[str] = None) -> None:

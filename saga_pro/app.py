@@ -541,14 +541,14 @@ class SagaProApp:
         if pct not in LOW_ALERT_CHOICES:
             return
         self.settings.set("low_battery_alert", pct)
-        self.battery_page.sync_alerts()
+        self.settings_page.sync_alerts()
         self._set_status(f"Notification when the battery is at {pct}%." if pct
                          else "No low-battery notification.", kind="ok")
 
     def toggle_full_alert(self) -> None:
         on = not self.settings.get("full_charge_alert")
         self.settings.set("full_charge_alert", on)
-        self.battery_page.sync_alerts()
+        self.settings_page.sync_alerts()
         self._set_status("Notification when fully charged." if on
                          else "No notification when fully charged.", kind="ok")
 

@@ -7,11 +7,14 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 ## [Unreleased]
 
 ### Added
-- **Battery page, drain for each lights setting**: the Average drain tile has three small bars, lights off, dim and on, with the setting you have now in color and the others gray behind it; the tooltip gives the numbers and how long a charge lasts with each. They fill in as you use each setting.
-- **Battery page, forecast**: the level chart goes on past "now" as a dashed line to empty (or to full while charging), at the speed of the estimate, with the day or time under it ("Empty Fri 12", "Full 14:30"; an arrow when it is further away than the chart shows).
-- **Battery page, Health**: the card with the last charges has a second tab with the charge cycles so far, how long a charge lasts on average, and the drain month by month with the settings you have now: rising with the same use means the battery holds less. It needs about two months of data with the same settings.
+- **Battery page, drain for each lights setting**: under the Average drain value, three bars for lights off, dim and on, the setting you have now in green and the others gray; the tooltip gives the numbers and how long a charge lasts with each. They fill in as you use each setting.
+- **Battery page, forecast**: past "now" the level chart goes on as a dashed line down to empty (up to full while charging), with a dot where it gets there and the day or time next to it.
+- **Battery page, longer history**: the chart shows 7, 14, 30 or 90 days or a whole year. Over 90 days it has a bar a day, over a year a bar a week, each going from the lowest to the highest level of that day or week (blue if the mouse charged then).
+- **Battery page, Health**: a card under the chart with the charge cycles so far and a line of the drain with the settings you have now, week by week until there are a few months of it, then month by month: rising with the same use means the battery holds less.
 
 ### Changed
+- **Battery page, new layout**: the read-outs (now, time left, average drain, last full) are in a column on the left, the chart is larger on the right, with the health card and the last two charges under it.
+- **Battery notifications moved to the Settings page** (they are still in the tray icon's menu): the low level (off, 5, 10, 15 %) and *Also when fully charged*.
 - **New fonts**: Inter for words (Inter Display for the big numbers and titles) and JetBrains Mono for numbers that line up, instead of Segoe UI and Consolas. They come with the app (SIL Open Font License, in `saga_pro/fonts`) and are loaded for the app only: nothing is installed in Windows. If they cannot be loaded the app uses Segoe UI and Consolas as before.
 - **Battery time left follows your lights**: each battery reading is now stored with the lights (off, dim, on) and polling rate of that moment, and the time left and the average drain count the time spent with the settings you have now 20 times more than the rest, and recent days more than old ones (a week-old day half as much). Switching the lights off (or on) now shows in the estimate within a percent or two instead of up to two weeks later. History recorded before this counts as unknown settings. The Battery page says which settings the drain is for.
 - **Battery history is kept for a year** instead of 60 days (one line per percent: a few hundred KB at most), so the estimate for settings you use rarely has data to go on.
