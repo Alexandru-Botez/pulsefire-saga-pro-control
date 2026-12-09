@@ -10,26 +10,25 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 ## [2.0] - 2026-12-09
 
 ### Added
-- **Battery page, drain for each lights setting**: under the Average drain value, a row each for lights off, dim and on with a bar (on a fixed 0–30 %/day scale, so one setting known does not fill it) and the %/day, the setting you have now in green. A setting shows its number once it has 10 % used over a day at least (less is mostly chance, say a night asleep): before that "learning", and "not yet" for one you have not used. The tooltip also says how long a charge lasts with each.
-- **Battery page, a new level chart**: a smooth line of the level (drawn anti-aliased by the app itself) with the area under it, blue while the mouse is plugged in, over a red band under 20 %, with the levels (100, 50, 20 %) written on the side. Point at it to read the day, time and level there. Under it a calendar: each day's number (every few days on the longer views), today in white, the month when it changes.
-- **Battery page, forecast**: past "now" the line goes on, dashed, down to empty (up to full while charging) on the same time scale as the past, with a dot where it gets there and the day or time next to it. When that is further than the chart shows, the line leaves it with "Empty Fri 12 →"; over 90 days, where a few days would be too thin to see, the forecast is zoomed in.
-- **Battery page, longer history**: the chart shows 7, 14, 30 or 90 days or a whole year; over the longer views a lighter band shows how far the level went up and down in each day.
-- **Battery page, the year folded**: a year on one line would be a day a pixel, every charge a spike. Instead the last 12 months are 4 rows of 3 months (this one last, with the forecast in the rest of it), each row the same line, area and red band on its own scale, each month named over it. Point at a row to read a day; click it to open those 3 months like the 90 days ("← Year", or "1 year" again, goes back).
-- **Battery page, Health and last charges**: a card under the chart with a switch (it opens on *Charges*) between *Health* (the charge cycles so far, how long a charge lasts on average, and a line of the drain with the settings you have now, week by week until there are a few months of it, then month by month: rising with the same use means the battery holds less) and *Charges* (the last three: when, from what level, how long they took and lasted).
+- **Level chart**: a smooth line of the battery level (blue while charging, red band under 20 %) with a day calendar under it. Point at it to read the day, time and level.
+- **Forecast**: the line goes on, dashed, to the day it should be empty (or full while charging).
+- **Longer history**: views of 7, 14, 30 or 90 days, or a whole year shown as 4 rows of 3 months. Click a row to open those months.
+- **Drain for each lights setting**: under Average drain, a row with the %/day for lights off, dim and on. A row shows "learning" until it has enough data (10 % used over a day).
+- **Health and Charges**: a card under the chart with the charge cycles, how long a charge lasts, and the last three charges.
 
 ### Changed
-- **Version numbers have two parts** (2.0, 2.1...) instead of three; the releases before are renumbered 1.0 to 1.5.
-- **Battery page, new layout**: the read-outs (now, time left, average drain, last full) are in a column on the left, the chart is larger on the right, with the Health / Charges card under it.
-- **Battery notifications moved to the Settings page** (they are still in the tray icon's menu): *Low battery notifications* (off, 5, 10, 15 %) and *Also when fully charged*.
-- **Settings, shorter**: no line of text under *Start with Windows* and the battery notifications; the double-click filter and the diagnostics log explain themselves when you point at their names. The version is under the card. Room is left for more settings.
-- **New fonts**: Inter for words (Inter Display for the big numbers and titles) and JetBrains Mono for numbers that line up, instead of Segoe UI and Consolas. They come with the app (SIL Open Font License, in `saga_pro/fonts`) and are loaded for the app only: nothing is installed in Windows. If they cannot be loaded the app uses Segoe UI and Consolas as before.
-- **Battery time left follows your lights**: each battery reading is now stored with the lights (off, dim, on) and polling rate of that moment, and the time left and the average drain count the time spent with the settings you have now 20 times more than the rest, and recent days more than old ones (a week-old day half as much). Switching the lights off (or on) now shows in the estimate within a percent or two instead of up to two weeks later. History recorded before this counts as unknown settings. The Battery page says which settings the drain is for.
-- **Battery history is kept for five years** instead of 60 days (one line per percent: about 200 KB a year), so the estimate for settings you use rarely has data to go on, and the years to come can be shown.
-- **Lighting, effects with their own colors** (Spectrum, Confetti, Sunrise): instead of a bright color bar that looked editable, the Colors area shows the effect's colors dimmed, under a lock and *Built in*.
+- **Version numbers have two parts** (2.0, 2.1...). Older releases are renumbered 1.0 to 1.5.
+- **Battery page layout**: read-outs on the left, a larger chart on the right.
+- **Time left follows your lights**: each reading stores the lights and polling rate, and the estimate counts time with your current settings, and recent days, the most. Readings from before this update count as unknown settings.
+- **Battery history is kept for five years** instead of 60 days (about 200 KB a year).
+- **Battery notifications are in Settings** (still in the tray menu too).
+- **Settings, shorter**: descriptions now show when you point at a setting's name.
+- **New fonts**: Inter and JetBrains Mono, bundled and loaded for the app only (Segoe UI and Consolas if they fail to load).
+- **Lighting**: effects with their own colors (Spectrum, Confetti, Sunrise) show them dimmed under a lock, as they cannot be edited.
 
 ### Fixed
-- **Lighting**: the speed slider's knob was cut off at the bottom of the panel.
-- **Settings**: with the double-click filter on, its count pushed the last row (the version) out of the page.
+- **Lighting**: the speed slider's knob was cut off.
+- **Settings**: with the double-click filter on, the last row was pushed off the page.
 
 ## [1.5] - 2026-12-03
 
