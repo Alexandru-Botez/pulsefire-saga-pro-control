@@ -1,6 +1,7 @@
 """The window's sidebar and pages, the DPI scale and the tray panel (with a fake mouse)."""
 
 import time
+import types
 import tkinter as tk
 import unittest
 from unittest import mock
@@ -323,6 +324,58 @@ class WindowPagesTests(unittest.TestCase):
         page.range_seg._select(0)                                    # 7 days
         self.assertEqual(page.chart_title.cget("text"), "Level · last 7 days")
 
+    def check_year(self, page, t, est, day):
+        """A year: 12 months folded into 4 rows of 3, this one last with the forecast in the rest
+        of it; a click on a row with data opens its months, "1 year" again goes back."""
+        page.range_seg._select(4)
+        chart = page.chart
+        self.assertEqual(page.chart_title.cget("text"), "Level · last year · click a row to open it")
+        self.assertEqual(len(chart._rows), 4)
+        first = BP._month_start(t, -11)
+        self.assertEqual(chart.axis_texts[0], time.strftime("%b %Y", time.localtime(first)))   # 'Jan 2026'
+        self.assertEqual(len(chart.axis_texts), 12)
+        self.assertTrue(chart.axis_texts[-1].startswith(time.strftime("%b", time.localtime(t))))
+        self.assertEqual([r[0] for r in chart._rows], [BP._month_start(first, 3 * k) for k in range(4)])
+        self.assertEqual(chart._rows[-1][1], BP._month_start(t, 1))
+        self.assertGreater(chart.points, 0)
+        self.assertEqual(chart.forecast, ("left", t + est.seconds <= BP._month_start(t, 1), day))
+        last = chart._rows[3]
+        x = last[5](t - 86400)                                       # pointing at yesterday, in the last row
+        chart.show_at(x, (last[2] + last[3]) / 2)
+        self.assertEqual(chart.hover_row, 3)
+        self.assertRegex(chart.hover_text, r"^\w{3} \d{1,2} \w{3} · \d\d:\d\d · \d{1,3}%$")
+        self.assertEqual(chart.cget("cursor"), "hand2")
+        top = chart._rows[0]
+        chart.show_at(x, (top[2] + top[3]) / 2)                      # the first row: no data, no click
+        self.assertEqual((chart.hover_row, chart.hover_text, chart.cget("cursor")), (0, "", ""))
+        chart.open_row(0)
+        self.assertIsNone(page.months)
+        click = types.SimpleNamespace(x=x, y=(last[2] + last[3]) / 2)
+        self.assertIn("_on_click", chart.bind("<Button-1>"))
+        chart._on_click(click)                                       # a click on the last row
+        self.assertEqual(page.months, last[:2])
+        self.assertEqual(page.chart_title.cget("text"), "Level · " + BP.months_label(*last[:2]))
+        self.assertEqual(page.back_link.winfo_manager(), "pack")
+        self.assertEqual(chart._rows, [])                            # the line, like the 90 days
+        self.assertEqual(chart.forecast, ("left", True, day))
+        seg = page.range_seg                                         # "1 year" clicked again: the year
+        self.assertIn("_range_clicked", seg.bind("<Button-1>"))
+        click = types.SimpleNamespace(x=seg._x(4) + 5, y=5)
+        seg._on_click(click)
+        page._range_clicked(click)
+        self.assertIsNone(page.months)
+        self.assertEqual(len(chart._rows), 4)
+        self.assertEqual(page.back_link.winfo_manager(), "")
+        chart.open_row(3)
+        self.assertIsNotNone(page.months)
+        page.back_to_year()                                          # or "← Year"
+        self.assertIsNone(page.months)
+        chart.open_row(3)
+        page.range_seg._select(1)                                    # another range: its days
+        self.assertEqual(page.chart_title.cget("text"), "Level · last 14 days")
+        page.range_seg._select(4)
+        self.assertEqual(len(chart._rows), 4)
+
     def test_battery_page_bars_forecast_and_health(self):
         app = self.start(FakeMouse())
         now = time.time()
@@ -355,14 +408,13 @@ class WindowPagesTests(unittest.TestCase):
         page.range_seg._select(2)
         self.assertEqual(page.chart.forecast, ("left", True, day))
         self.assertFalse(page.chart._zoomed)
-        for idx, title in ((3, "Level · last 90 days"), (4, "Level · last year")):
-            page.range_seg._select(idx)                              # the long views: the forecast zoomed in
-            self.assertEqual(page.chart_title.cget("text"), title)
-            self.assertGreater(page.chart.points, 0)
-            self.assertEqual(page.chart.forecast, ("left", True, day))
-            self.assertTrue(page.chart._zoomed)
-        self.assertIn(time.strftime("%b", time.localtime(t))[0], "".join(page.chart.axis_texts))   # months
-        self.assertIn(str(time.localtime(t).tm_year), page.chart.axis_rows)
+        page.range_seg._select(3)                                    # 90 days: the forecast zoomed in
+        self.assertEqual(page.chart_title.cget("text"), "Level · last 90 days")
+        self.assertGreater(page.chart.points, 0)
+        self.assertEqual(page.chart.forecast, ("left", True, day))
+        self.assertTrue(page.chart._zoomed)
+        self.assertIn(time.strftime("%b", time.localtime(t)), page.chart.axis_rows)   # weeks, the months
+        self.check_year(page, t, est, day)
         show(self, app, 61, ChargeStatus.CHARGING)                   # no charge speed known yet
         page.refresh()
         self.assertIsNone(page.chart.forecast)

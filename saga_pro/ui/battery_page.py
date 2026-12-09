@@ -1,8 +1,9 @@
 """
 Battery page. On the left, the read-outs: the level now, time left (or to full), the average
 drain with a bar for each lights setting under it, and the last full charge. On the right, the
-level over the last 7 / 14 / 30 / 90 days or a year, going on past "now" as a dashed forecast
-to empty (or full); under it a card with a switch between the battery's health (charge cycles,
+level over the last 7 / 14 / 30 / 90 days, going on past "now" as a dashed forecast to empty
+(or full), or over the last year folded into rows of three months (a click on a row opens those
+months like the 90 days); under it a card with a switch between the battery's health (charge cycles,
 how long a charge lasts, the drain week by week or month by month with the same settings) and
 the last charges. The battery notifications are on the Settings page (and in the tray icon's
 menu).
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
-from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
 from . import theme
 from ..battery_estimate import Charge, Estimate, profile_label
@@ -37,6 +38,7 @@ FULL_H = 70                     # Last full (whatever is left of the column)
 BOTTOM_H = 128                  # the Health / Charges card, under the chart
 CHARGE_ROWS = 3
 FUTURE_MIN, FUTURE_MAX = 0.12, 0.35   # part of the chart width past "now" for a forecast
+FOLD_ROWS, FOLD_MONTHS = 4, 3   # the year: 12 months folded into 4 rows of 3
 LIGHTS = (("off", "Off"), ("dim", "Dim"), ("bright", "On"))   # usage_profile() classes, bar labels
 HEALTH_POINTS = 12              # weeks or months on the health line
 
@@ -76,6 +78,14 @@ def when_label(t: float) -> str:
     """'Tue 3 Dec · 18:40', for the pointer on the chart."""
     lt = time.localtime(t)
     return f"{time.strftime('%a', lt)} {lt.tm_mday} {time.strftime('%b', lt)} · {time.strftime('%H:%M', lt)}"
+
+
+def months_label(start: float, end: float) -> str:
+    """'Apr – Jun 2026', 'Nov 2025 – Jan 2026': the months from `start` until `end`."""
+    a, b = time.localtime(start), time.localtime(_month_start(end, -1))
+    if a.tm_year == b.tm_year:
+        return f"{time.strftime('%b', a)} – {time.strftime('%b', b)} {b.tm_year}"
+    return f"{time.strftime('%b', a)} {a.tm_year} – {time.strftime('%b', b)} {b.tm_year}"
 
 
 def _midnight(t: float) -> float:
@@ -118,8 +128,17 @@ class LevelChart(tk.Canvas):
         self.axis_texts: List[str] = []                      # day numbers or months (tests)
         self.axis_rows: List[str] = []                       # months or years, second row (tests)
         self.hover_text = ""                                 # (tests)
+        # The year, folded: a row per 3 months under a strip with their names,
+        # (start, end, top, bottom, columns, x of t, y of level, top of the names)
+        self._rows: List[tuple] = []
+        self._row_gap = px(4)
+        self._now = 0.0
+        self._forecast: Optional[Tuple[str, float, int]] = None
+        self.hover_row: Optional[int] = None                 # (tests)
+        self.on_open: Optional[Callable[[float, float], None]] = None   # a row clicked: its months
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", lambda _e: self._hide_hover())
+        self.bind("<Button-1>", self._on_click)
 
     def _x(self, t: float) -> float:
         start, now, end, _cols, _fc, xn = self._view
@@ -144,6 +163,8 @@ class LevelChart(tk.Canvas):
         ("to_full"): on the same time scale when the shares match, else zoomed in."""
         self.delete("plot")
         self._hide_hover()
+        self._rows = []
+        self.configure(cursor="")
         ui, px = self.ui, self.ui.px
         x0, x1, h = self._x0, self._x1, self._plot_h
         xn = x0 + (x1 - x0) * now_share
@@ -160,36 +181,11 @@ class LevelChart(tk.Canvas):
         if days is not None:                                # today, a shade lighter
             self.create_rectangle(days[0], self._top - px(4), days[1], h, width=0,
                                   fill=rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.035)), tags=("plot",))
-        # Runs of columns with data: the area under the line, then the line
-        runs: List[List[Tuple[float, float, Optional[float], Optional[float], bool]]] = []
-        for k, (_t, v, lo, hi, plugged) in enumerate(cols):
-            if v is None:
-                if runs and runs[-1]:
-                    runs.append([])
-                continue
-            if not runs:
-                runs.append([])
-            runs[-1].append((x0 + k + 0.5, self._y(v), lo, hi, plugged))
-        runs = [r for r in runs if r]
+        runs = self._runs(cols, x0, self._y)
         if runs:                                            # end the line at "now", exactly
             last = runs[-1][-1]
             runs[-1].append((self._x(now), last[1], last[2], last[3], last[4]))
-        area = rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.12))
-        area_low = rgb_to_hex(mix(low, theme.SUCCESS, 0.12))
-        band = 1 / past_scale > 3 * 3600                    # long views: a column is hours
-        for run in runs:
-            xa, xb = run[0][0], run[-1][0]
-            top = [(x, min(y + 1, y20)) for x, y, *_ in run]
-            if any(y < y20 for x, y in top):
-                self.create_polygon([(xa, y20)] + top + [(xb, y20)], fill=area, outline="", tags=("plot",))
-            self.create_polygon([(xa, h)] + [(x, max(y + 1, y20)) for x, y, *_ in run] + [(xb, h)],
-                                fill=area_low, outline="", tags=("plot",))
-            if band:                                        # the day's swing, from lowest to highest
-                hi_pts = [(x, self._y(hi)) for x, _y, _lo, hi, _p in run if hi is not None]
-                lo_pts = [(x, self._y(lo)) for x, _y, lo, _hi, _p in run if lo is not None]
-                if len(hi_pts) > 1:
-                    self.create_polygon(hi_pts + lo_pts[::-1], fill=rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.2)),
-                                        outline="", tags=("plot",))
+        self._draw_area(runs, h, y20, self._y, band=1 / past_scale > 3 * 3600)   # long views: a column is hours
         # Grid and levels
         grid = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.07))
         for level in (100, 50, theme.LOW_BATTERY_PCT):
@@ -201,17 +197,7 @@ class LevelChart(tk.Canvas):
         # The line and the forecast, smooth
         layer = StrokeLayer(self._cw, h + 1)
         width = max(1.5, 2 * ui.scale)
-        for run in runs:
-            seg = [run[0]]
-            for p in run[1:]:
-                if p[4] != seg[-1][4]:                      # plugged in or not: another color from here
-                    seg.append(p)
-                    layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[1][4] else theme.SUCCESS, width)
-                    seg = [seg[-1]]
-                else:
-                    seg.append(p)
-            if len(seg) > 1 or len(run) == 1:
-                layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[-1][4] else theme.SUCCESS, width)
+        self._stroke(layer, runs, width)
         self.points = sum(len(r) for r in runs) - (1 if runs else 0)
         self.first_data = next((t for t, v, *_ in cols if v is not None), None)
         self.forecast = None
@@ -231,6 +217,176 @@ class LevelChart(tk.Canvas):
             self.create_text((x0 + right) / 2, (self._top + h) / 2, text="No data yet" if not runs else
                              "No data before this", font=ui.font("label"), fill=theme.MUTED, tags=("plot",))
         self.tag_raise("forecast_label")
+
+    # ---- the line, the area under it ----------------------------------------------------
+
+    @staticmethod
+    def _runs(cols, x0: float, y_of) -> List[List[Tuple[float, float, Optional[float], Optional[float], bool]]]:
+        """Runs of columns with data (none before the history starts): (x, y, lowest, highest,
+        plugged in) per column."""
+        runs: List[List[Tuple[float, float, Optional[float], Optional[float], bool]]] = []
+        for k, (_t, v, lo, hi, plugged) in enumerate(cols):
+            if v is None:
+                if runs and runs[-1]:
+                    runs.append([])
+                continue
+            if not runs:
+                runs.append([])
+            runs[-1].append((x0 + k + 0.5, y_of(v), lo, hi, plugged))
+        return [r for r in runs if r]
+
+    def _draw_area(self, runs, base: float, y20: float, y_of, band: bool) -> None:
+        """The area under the line (a shade darker under 20 %, over the red band) and, when a
+        column is hours, how far the level went up and down in it."""
+        low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.07))
+        area = rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.12))
+        area_low = rgb_to_hex(mix(low, theme.SUCCESS, 0.12))
+        swing = rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.2))
+        for run in runs:
+            xa, xb = run[0][0], run[-1][0]
+            top = [(x, min(y + 1, y20)) for x, y, *_ in run]
+            if any(y < y20 for x, y in top):
+                self.create_polygon([(xa, y20)] + top + [(xb, y20)], fill=area, outline="", tags=("plot",))
+            self.create_polygon([(xa, base)] + [(x, max(y + 1, y20)) for x, y, *_ in run] + [(xb, base)],
+                                fill=area_low, outline="", tags=("plot",))
+            if band:
+                hi_pts = [(x, y_of(hi)) for x, _y, _lo, hi, _p in run if hi is not None]
+                lo_pts = [(x, y_of(lo)) for x, _y, lo, _hi, _p in run if lo is not None]
+                if len(hi_pts) > 1:
+                    self.create_polygon(hi_pts + lo_pts[::-1], fill=swing, outline="", tags=("plot",))
+
+    @staticmethod
+    def _stroke(layer: StrokeLayer, runs, width: float) -> None:
+        """The line, smooth: green on battery, blue while plugged in."""
+        for run in runs:
+            seg = [run[0]]
+            for p in run[1:]:
+                if p[4] != seg[-1][4]:                      # plugged in or not: another color from here
+                    seg.append(p)
+                    layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[1][4] else theme.SUCCESS, width)
+                    seg = [seg[-1]]
+                else:
+                    seg.append(p)
+            if len(seg) > 1 or len(run) == 1:
+                layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[-1][4] else theme.SUCCESS, width)
+
+    # ---- the year, folded ---------------------------------------------------------------
+
+    def set_year(self, curve, now: float, forecast: Optional[Tuple[str, float, int]] = None) -> None:
+        """The last 12 months (this one last) in 4 rows of 3, each row the line view on its own
+        scale: the area, blue while plugged in, the red band under 20 %, each month named where
+        it starts. In the last row the forecast goes on in the rest of this month. Clicking a
+        row with data calls on_open(start, end) with its months."""
+        self.delete("plot")
+        self._hide_hover()
+        ui, px = self.ui, self.ui.px
+        self._view, self._zoomed = None, False
+        self._now, self._forecast = now, forecast
+        x0, x1 = px(2), self._x1
+        total = self._plot_h + px(AXIS_H)
+        gap, strip = self._row_gap, ui.linespace("tiny")
+        row_h = (total - gap * (FOLD_ROWS - 1)) / FOLD_ROWS
+        first = _month_start(now, 1 - FOLD_ROWS * FOLD_MONTHS)
+        low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.07))
+        grid = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.07))
+        layer = StrokeLayer(self._cw, int(total) + 1)
+        width = max(1.5, 2 * ui.scale)
+        self._rows = []
+        self.points, self.first_data, self.forecast = 0, None, None
+        self.axis_texts, self.axis_rows = [], []
+        empty_rows = 0                                      # rows with no data before the first one with some
+        for r in range(FOLD_ROWS):
+            start = _month_start(first, r * FOLD_MONTHS)
+            end = _month_start(first, (r + 1) * FOLD_MONTHS)
+            names = r * (row_h + gap)
+            top, base = names + strip, names + row_h
+
+            def y_of(v: float, top: float = top, base: float = base) -> float:
+                return base - (base - top - px(1)) * max(0.0, min(100.0, v)) / 100
+
+            def x_of(t: float, start: float = start, end: float = end) -> float:
+                return x0 + (x1 - x0) * (t - start) / (end - start)
+
+            n = max(0, int(round(x_of(min(end, now)) - x0)))
+            cols = curve(start, min(end, now), n) if n else []
+            self._rows.append((start, end, top, base, cols, x_of, y_of, names))
+            y20 = y_of(theme.LOW_BATTERY_PCT)
+            self.create_rectangle(x0, y20, x1, base, width=0, fill=low, tags=("plot",))
+            months = []
+            m = start
+            while m < end:
+                if m > start:
+                    self.create_line(x_of(m), names + px(1), x_of(m), base, fill=grid, tags=("plot",))
+                months.append(m)
+                m = _month_start(m, 1)
+            runs = self._runs(cols, x0, y_of)
+            if runs and start <= now < end:                 # end the line at "now", exactly
+                last = runs[-1][-1]
+                runs[-1].append((x_of(now), last[1], last[2], last[3], last[4]))
+            self._draw_area(runs, base, y20, y_of, band=(end - start) / (x1 - x0) > 3 * 3600)
+            for m in months:                                # each month's name where it starts
+                lt = time.localtime(m)
+                name = time.strftime("%b", lt) + (f" {lt.tm_year}" if lt.tm_mon == 1 or m == first else "")
+                fg = theme.TEXT if m <= now < _month_start(m, 1) else theme.MUTED
+                self.create_text(x_of(m) + px(4), names + strip / 2, text=name, anchor="w", font=ui.font("tiny"),
+                                 fill=fg, tags=("plot",))
+                self.axis_texts.append(name)
+            self.create_line(x0, base, x1, base, fill=theme.TRACK, tags=("plot",))
+            self._stroke(layer, runs, width)
+            self.points += sum(len(run) for run in runs)
+            if self.first_data is None:
+                self.first_data = next((t for t, v, *_ in cols if v is not None), None)
+                empty_rows += self.first_data is None
+            if start <= now < end:
+                xn = x_of(now)
+                self.create_line(xn, top, xn, base, fill=theme.BORDER_STRONG, dash=(2, 3), tags=("plot",))
+                if forecast is not None:
+                    self._draw_row_forecast(layer, forecast, now, end, x_of, y_of, width)
+        if empty_rows:                                      # say why the first rows are empty
+            text = "No data yet" if self.first_data is None else "No data before " + time.strftime(
+                "%d %b", time.localtime(self.first_data)).lstrip("0")
+            rows = FOLD_ROWS if self.first_data is None else empty_rows
+            _s, _e, top, base, *_rest = self._rows[(rows - 1) // 2]      # in the middle one of them
+            self.create_text((x0 + x1) / 2, (top + base) / 2, text=text, font=ui.font("label"), fill=theme.MUTED,
+                             tags=("plot",))
+        self._img = tk.PhotoImage(data=layer.png_base64(veil=theme.SURFACE))
+        self.create_image(0, 0, anchor="nw", image=self._img, tags=("plot",))
+
+    def _draw_row_forecast(self, layer: StrokeLayer, forecast: Tuple[str, float, int], now: float, end: float,
+                           x_of, y_of, width: float) -> None:
+        """Dashed to empty (or full) in the rest of this month, with a dot if it gets there."""
+        px = self.ui.px
+        kind, seconds, level = forecast
+        target = 100 if kind == "to_full" else 0
+        t_end = now + seconds
+        reached = t_end <= end
+        if reached:
+            xe, ye = x_of(t_end), y_of(target)
+        else:
+            xe, ye = x_of(end), y_of(level + (target - level) * (end - now) / seconds)
+        color = theme.INFO if kind == "to_full" else theme.battery_color(level)
+        layer.polyline([(x_of(now), y_of(level)), (xe, ye)], color, width, dash=(px(5), px(3)))
+        if reached:
+            layer.dot(xe, ye, px(3), theme.INFO if kind == "to_full" else theme.DANGER)
+        self.forecast = (kind, reached, future_label(t_end, now))
+
+    def row_at(self, y: float) -> Optional[int]:
+        """The folded row at y (the gap between two rows split between them)."""
+        for i, (_s, _e, _top, base, *_rest, names) in enumerate(self._rows):
+            if names - self._row_gap / 2 <= y <= base + self._row_gap / 2:
+                return i
+        return None
+
+    def open_row(self, r: int) -> None:
+        """As when clicking row r: its months, if it has data."""
+        start, end, _top, _base, cols, *_rest = self._rows[r]
+        if self.on_open is not None and any(c[1] is not None for c in cols):
+            self.on_open(start, end)
+
+    def _on_click(self, e: tk.Event) -> None:
+        r = self.row_at(e.y) if self._rows else None
+        if r is not None:
+            self.open_row(r)
 
     def _draw_forecast(self, layer: StrokeLayer, forecast: Tuple[str, float, int], now: float, end: float,
                        width: float) -> None:
@@ -268,8 +424,8 @@ class LevelChart(tk.Canvas):
 
     def _draw_axis(self, start: float, now: float, end: float) -> Optional[Tuple[float, float]]:
         """Day numbers (or 'Tue 3' when there is room), every day or every few days counted
-        from today, the month on the second row when it changes; over a year the months and
-        the years. Returns today's x range for the shade over the chart (days only)."""
+        from today (every week over 90 days), the month on the second row when it changes.
+        Returns today's x range for the shade over the chart."""
         ui, px = self.ui, self.ui.px
         x0, x1, h = self._x0, self._x1, self._plot_h
         row1, row2 = h + px(11), h + px(26)
@@ -282,72 +438,46 @@ class LevelChart(tk.Canvas):
         today = _midnight(now)
         if self._zoomed:                                    # no calendar under a zoomed-in forecast
             end = now
-        if day_w * 7 >= px(22):                             # days
-            step = next((s for s in (1, 2, 3, 5, 7, 14) if day_w * s >= px(22)), 14)
-            weekday = day_w >= px(46)
-            today_x = None
-            d = _midnight(start)
-            first_month_x = None
-            while d < end:
-                nd = _next_day(d)
-                xa, xb = self._x(d), (min(self._x(nd), xn) if self._zoomed else self._x(nd))
-                va, vb = max(xa, x0), min(xb, x1)
-                lt = time.localtime(d)
-                index = int(round((d - today) / 86400))
-                if x0 <= xa <= x1 and day_w >= px(5):
-                    self.create_line(xa, h, xa, h + px(4), fill=tick, tags=("plot",))
-                if index == 0 and vb > va:
-                    today_x = (va, vb)
-                if index % step == 0 and vb - va >= 0.6 * (xb - xa):
-                    text = f"{time.strftime('%a', lt)} {lt.tm_mday}" if weekday else str(lt.tm_mday)
-                    fg = theme.TEXT if index == 0 else (future_fg if index > 0 else theme.MUTED)
-                    self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
-                    self.axis_texts.append(text)
-                if lt.tm_mday == 1 and xa > x0 + px(2) and xa < x1:   # a new month
-                    self.create_line(xa, h, xa, h + px(31), fill=tick, tags=("plot",))
-                    self.create_text(xa + px(3), row2, text=time.strftime("%b", lt), anchor="w", font=font,
-                                     fill=theme.MUTED, tags=("plot",))
-                    self.axis_rows.append(time.strftime("%b", lt))
-                    if first_month_x is None:
-                        first_month_x = xa
-                d = nd
-            if first_month_x is None or first_month_x > x0 + px(34):   # the month of the first day
-                name = time.strftime("%b", time.localtime(max(start, _midnight(start))))
-                self.create_text(x0, row2, text=name, anchor="w", font=font, fill=theme.MUTED, tags=("plot",))
-                self.axis_rows.insert(0, name)
-            return today_x
-        m = _month_start(start)                             # months, and the year
-        first_year_x = None
-        while m < end:
-            nm = _month_start(m, 1)
-            xa, xb = self._x(m), (min(self._x(nm), xn) if self._zoomed else self._x(nm))
+        step = next((s for s in (1, 2, 3, 5, 7, 14, 28) if day_w * s >= px(22)), 28)
+        weekday = day_w >= px(46)
+        today_x = None
+        d = _midnight(start)
+        first_month_x = None
+        while d < end:
+            nd = _next_day(d)
+            xa, xb = self._x(d), (min(self._x(nd), xn) if self._zoomed else self._x(nd))
             va, vb = max(xa, x0), min(xb, x1)
-            lt = time.localtime(m)
-            if x0 <= xa <= x1:
-                self.create_line(xa, h, xa, h + (px(31) if lt.tm_mon == 1 else px(4)), fill=tick, tags=("plot",))
-            if vb - va >= px(8):
-                text = time.strftime("%b", lt) if vb - va >= px(26) else time.strftime("%b", lt)[0]
-                now_month = m <= now < nm
-                fg = theme.TEXT if now_month else (future_fg if m > now else theme.MUTED)
+            lt = time.localtime(d)
+            index = int(round((d - today) / 86400))
+            if x0 <= xa <= x1 and day_w >= px(5):
+                self.create_line(xa, h, xa, h + px(4), fill=tick, tags=("plot",))
+            if index == 0 and vb > va:
+                today_x = (va, vb)
+            if index % step == 0 and vb - va >= 0.6 * (xb - xa):
+                text = f"{time.strftime('%a', lt)} {lt.tm_mday}" if weekday else str(lt.tm_mday)
+                fg = theme.TEXT if index == 0 else (future_fg if index > 0 else theme.MUTED)
                 self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
                 self.axis_texts.append(text)
-            if lt.tm_mon == 1 and x0 + px(2) < xa < x1:
-                self.create_text(xa + px(3), row2, text=str(lt.tm_year), anchor="w", font=font, fill=theme.MUTED,
-                                 tags=("plot",))
-                self.axis_rows.append(str(lt.tm_year))
-                first_year_x = first_year_x if first_year_x is not None else xa
-            m = nm
-        if first_year_x is None or first_year_x > x0 + px(40):
-            year = str(time.localtime(start).tm_year)
-            self.create_text(x0, row2, text=year, anchor="w", font=font, fill=theme.MUTED, tags=("plot",))
-            self.axis_rows.insert(0, year)
-        return None
+            if lt.tm_mday == 1 and xa > x0 + px(2) and xa < x1:   # a new month
+                self.create_line(xa, h, xa, h + px(31), fill=tick, tags=("plot",))
+                self.create_text(xa + px(3), row2, text=time.strftime("%b", lt), anchor="w", font=font,
+                                 fill=theme.MUTED, tags=("plot",))
+                self.axis_rows.append(time.strftime("%b", lt))
+                if first_month_x is None:
+                    first_month_x = xa
+            d = nd
+        if first_month_x is None or first_month_x > x0 + px(34):   # the month of the first day
+            name = time.strftime("%b", time.localtime(max(start, _midnight(start))))
+            self.create_text(x0, row2, text=name, anchor="w", font=font, fill=theme.MUTED, tags=("plot",))
+            self.axis_rows.insert(0, name)
+        return today_x
 
     # ---- pointing at the chart ---------------------------------------------------------
 
     def _hide_hover(self) -> None:
         self.delete("hover")
         self.hover_text = ""
+        self.hover_row = None
 
     def _dot(self, color: str) -> tk.PhotoImage:
         r = self.ui.px(4)
@@ -361,9 +491,12 @@ class LevelChart(tk.Canvas):
             return im
         return self.ui.gfx_image(("chart_dot", color, size), make)
 
-    def show_at(self, x: float) -> None:
-        """The time and level at x, as when pointing there."""
+    def show_at(self, x: float, y: Optional[float] = None) -> None:
+        """The time and level at x (in the folded year: in the row at y), as when pointing there."""
         self._hide_hover()
+        if self._rows:
+            self._show_row(x, y)
+            return
         if self._view is None or not self._x0 <= x <= self._x1:
             return
         start, now, end, cols, forecast, _xn = self._view
@@ -398,8 +531,51 @@ class LevelChart(tk.Canvas):
                          tags=("hover",))
         self.hover_text = text
 
+    def _show_row(self, x: float, y: Optional[float]) -> None:
+        """In the folded year: the row under the pointer outlined (a click opens it), and the time
+        and level at x in it."""
+        r = len(self._rows) - 1 if y is None else self.row_at(y)
+        x0, x1 = self.ui.px(2), self._x1
+        if r is None or not x0 <= x <= x1:
+            return
+        ui, px = self.ui, self.ui.px
+        start, end, top, base, cols, x_of, y_of, names = self._rows[r]
+        has_data = any(c[1] is not None for c in cols)
+        self.configure(cursor="hand2" if has_data else "")
+        self.hover_row = r
+        if has_data:
+            self.create_rectangle(x0 - px(1), names, x1 + px(1), base + px(2), outline=theme.BORDER_STRONG,
+                                  tags=("hover",))
+        t = start + (x - x0) / (x1 - x0) * (end - start)
+        level = None
+        if t <= self._now:
+            k = int(x - x0)
+            if 0 <= k < len(cols) and cols[k][1] is not None:
+                level, plugged = cols[k][1], cols[k][4]
+                text = f"{when_label(t)} · {level:.0f}%" + (" · charging" if plugged else "")
+                color = theme.INFO if plugged else theme.SUCCESS
+        elif self._forecast is not None:
+            kind, seconds, lv = self._forecast
+            if t <= self._now + seconds:
+                level = lv + ((100 if kind == "to_full" else 0) - lv) * (t - self._now) / seconds
+                text = f"{when_label(t)} · {level:.0f}% · forecast"
+                color = theme.INFO if kind == "to_full" else theme.battery_color(int(level))
+        if level is None:
+            return
+        yd = y_of(level)
+        self.create_line(x, top, x, base, fill=theme.MUTED, tags=("hover",))
+        self.create_image(x, yd, image=self._dot(color), tags=("hover",))
+        w = ui.measure(text, "label") + px(14)
+        bx = x + px(10) if x + px(10) + w <= self._cw else x - px(10) - w
+        by = names - px(22) if r > 0 else base + px(4)     # over the row above (under the first): this one in sight
+        self.create_rectangle(bx, by, bx + w, by + px(20), fill=theme.SURFACE_2, outline=theme.BORDER_STRONG,
+                              tags=("hover",))
+        self.create_text(bx + px(7), by + px(10), text=text, anchor="w", font=ui.font("label"), fill=theme.TEXT,
+                         tags=("hover",))
+        self.hover_text = text
+
     def _on_motion(self, e: tk.Event) -> None:
-        self.show_at(e.x)
+        self.show_at(e.x, e.y)
 
 
 def round_rect(c: tk.Canvas, x0: float, y0: float, x1: float, y1: float, r: float, fill: str,
@@ -424,14 +600,16 @@ class BatteryPage:
         self.frame.pack_propagate(False)
         self.range_var = tk.IntVar(value=14)
         self._chart_key: Optional[tuple] = None
+        self.months: Optional[Tuple[float, float]] = None   # a row of the year opened: (start, end)
 
         # Title row: state, range of the chart
         _row, right = page_title(self.frame, ui, "Battery")
         self.state_label = make_label(_row, ui, "", "body", theme.MUTED, theme.BG)
         self.state_label.pack(side="left", padx=(px(14), 0), pady=(px(4), 0))
         self.range_seg = Segmented(right, ui, list(RANGES), self.range_var,
-                                   lambda _v: self.refresh(), width=330, height=28, bg=theme.BG)
+                                   lambda _v: self.back_to_year(), width=330, height=28, bg=theme.BG)
         self.range_seg.pack(side="right")
+        self.range_seg.bind("<Button-1>", self._range_clicked, add="+")
 
         body_h = height - TITLE_H - GAP
         body = tk.Frame(self.frame, bg=theme.BG)
@@ -464,6 +642,9 @@ class BatteryPage:
         hdr.pack(fill="x")
         self.chart_title = make_label(hdr, ui, "", "label", theme.MUTED, theme.SURFACE)
         self.chart_title.pack(side="left")
+        self.back_link = make_label(hdr, ui, "← Year", "label", theme.INFO, theme.SURFACE)
+        self.back_link.configure(cursor="hand2")
+        self.back_link.bind("<Button-1>", lambda _e: self.back_to_year())   # "← Year", with 3 months open
         for text, color in (("Charging", theme.INFO), ("On battery", theme.SUCCESS)):
             make_label(hdr, ui, text, "label", theme.MUTED, theme.SURFACE).pack(side="right", padx=(px(5), px(10)))
             key = tk.Canvas(hdr, width=px(12), height=px(12), bg=theme.SURFACE, highlightthickness=0, bd=0)
@@ -473,6 +654,7 @@ class BatteryPage:
         plot_h = chart_h - 24 - 8 - AXIS_H - int(round(hdr.winfo_reqheight() / ui.scale))
         self.chart = LevelChart(chart_box, ui, right_w - 32, plot_h)
         self.chart.pack(pady=(px(8), 0))
+        self.chart.on_open = self.open_months
 
         # Under it: health or the last charges, one at a time (the switch at the top right)
         info_card, info_box = panel(col, ui, right_w, BOTTOM_H, padx=14, pady=12)
@@ -538,9 +720,41 @@ class BatteryPage:
                                                                                        time.localtime(last_full))
             self.full_tile.set(day_label(last_full, now), sub)
 
+        self._draw_chart(hist, now, forecast)
+        if self.tab == "health":
+            self._draw_health(hist, charges, now)
+        else:
+            self._draw_charges(charges[:CHARGE_ROWS], now)
+
+    def _draw_chart(self, hist, now: float, forecast: Optional[Tuple[str, float, int]]) -> None:
+        """The last days with the forecast, the year folded, or 3 months of it."""
         days = self.range_var.get()
-        self.chart_title.configure(text="Level · last year" if days == 365 else f"Level · last {days} days")
-        past = days * 86400.0
+        months = self.months if days == 365 else None
+        if months is not None:
+            start, stop = months
+            title = "Level · " + months_label(start, stop)
+        else:
+            start, stop = now - days * 86400.0, now
+            title = "Level · last year · click a row to open it" if days == 365 else f"Level · last {days} days"
+        self.chart_title.configure(text=title)
+        if months is not None:
+            self.back_link.pack(side="left", padx=(self.ui.px(10), 0))
+        else:
+            self.back_link.pack_forget()
+        live = stop >= now                # "now" in the view: the forecast after it
+        entries = hist.entries()
+        key = (days, months, int(now // 60) if live else None, len(entries), entries[-1][:3] if entries else None,
+               forecast and (forecast[0], int(forecast[1] // 60), forecast[2]))
+        if key == self._chart_key:        # redrawn when something changed, at most once a minute
+            return
+        self._chart_key = key
+        if days == 365 and months is None:
+            self.chart.set_year(hist.level_curve, now, forecast)
+            return
+        if not live:
+            self.chart.set_view(hist.level_curve, start, stop, stop)
+            return
+        past = now - start
         future, share = 0.0, 1.0
         if forecast is not None:          # past "now": on the same time scale as the past...
             share = past / (past + forecast[1])
@@ -548,18 +762,24 @@ class BatteryPage:
             if share < 1 - FUTURE_MAX:    # ...cut off at 35 % of the width
                 share = 1 - FUTURE_MAX
                 future = past * FUTURE_MAX / (1 - FUTURE_MAX)
-            elif share > 1 - FUTURE_MIN:  # ...or zoomed in to 12 % when it would be thinner (90 days, a year)
+            elif share > 1 - FUTURE_MIN:  # ...or zoomed in to 12 % when it would be thinner (90 days)
                 share = 1 - FUTURE_MIN
-        entries = hist.entries()
-        key = (days, int(now // 60), len(entries), entries[-1][:3] if entries else None,
-               forecast and (forecast[0], int(forecast[1] // 60), forecast[2]))
-        if key != self._chart_key:        # redrawn when something changed, at most once a minute
-            self._chart_key = key
-            self.chart.set_view(hist.level_curve, now - past, now, now + future, share, forecast)
-        if self.tab == "health":
-            self._draw_health(hist, charges, now)
-        else:
-            self._draw_charges(charges[:CHARGE_ROWS], now)
+        self.chart.set_view(hist.level_curve, start, now, now + future, share, forecast)
+
+    def open_months(self, start: float, end: float) -> None:
+        """A row of the year clicked: those 3 months, like the 90 days."""
+        self.months = (start, end)
+        self.refresh()
+
+    def back_to_year(self) -> None:
+        self.months = None
+        self.refresh()
+
+    def _range_clicked(self, _e=None) -> None:
+        """After the switch's own click: "1 year" again with 3 months of it open, back to the year
+        (another range has already closed them)."""
+        if self.months is not None:
+            self.back_to_year()
 
     @property
     def tab(self) -> str:
