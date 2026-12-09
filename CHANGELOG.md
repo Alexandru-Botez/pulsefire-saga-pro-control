@@ -7,6 +7,12 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ## [Unreleased]
 
+### Added
+- **Unsaved changes**: when Performance or Lighting holds changes the mouse does not have, the status bar says so (instead of "Synced"), a **Reset** button next to Apply now puts back what the mouse has, and the page's tab gets an amber dot while you are on another page.
+
+### Changed
+- **Deleting a preset** asks in its row ("Delete?" with Cancel and Delete, Esc or 4 seconds cancel) instead of a Windows dialog.
+
 ## [2.0] - 2026-12-09
 
 ### Added

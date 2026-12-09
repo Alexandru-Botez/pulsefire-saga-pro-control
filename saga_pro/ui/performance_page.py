@@ -236,6 +236,13 @@ class StageChip:
 
 
 class PerformancePage:
+    def set_reset(self, shown: bool) -> None:
+        """Show Reset (left of Apply now) while there are changes not applied."""
+        if shown and not self.reset_btn.winfo_manager():
+            self.reset_btn.pack(side="right", padx=(0, self.ui.px(8)), after=self.apply_btn)
+        elif not shown and self.reset_btn.winfo_manager():
+            self.reset_btn.pack_forget()
+
     def __init__(self, parent: tk.Widget, ui: Ui, app: "SagaProApp", width: int, height: int) -> None:
         self.ui = ui
         self.app = app
@@ -259,6 +266,10 @@ class PerformancePage:
         self.apply_btn.pack(side="right", padx=(0, px(8)))
         Tooltip(self.apply_btn, ui, lambda: app._tips["dpi_apply"])
         Tooltip(self.save_btn, ui, lambda: app._tips["dpi_save"])
+        # Reset: only while the page holds changes the mouse does not have (set_reset)
+        self.reset_btn = Button(right, ui, "Reset", app.reset_dpi_ui, variant="secondary", width=84, height=32,
+                                icon=icons.undo_glyph, icon_size=14, icon_gap=6)
+        Tooltip(self.reset_btn, ui, lambda: "Put back the settings the mouse has now.")
 
         # Hero: the active stage's DPI, quick set, on-screen indicator
         hero = tk.Frame(self.frame, bg=theme.BG, height=px(60))

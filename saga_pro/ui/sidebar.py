@@ -65,6 +65,7 @@ class NavItem(tk.Canvas):
         self.page_index = index
         self._glyph = glyph
         self._selected = False
+        self._pending = False
         self._hover = False
         self._focus = False
         self._bg = self.create_image(0, 0, anchor="nw")
@@ -92,9 +93,19 @@ class NavItem(tk.Canvas):
             self._selected = selected
             self._paint()
 
+    def set_pending(self, pending: bool) -> None:
+        """Changes on this page not applied to the mouse: an amber dot (while another page is open)."""
+        if pending != self._pending:
+            self._pending = pending
+            self._paint_icon()
+
     @property
     def selected(self) -> bool:
         return self._selected
+
+    @property
+    def pending(self) -> bool:
+        return self._pending
 
     def _paint(self) -> None:
         ui, px = self.ui, self.ui.px
@@ -112,9 +123,10 @@ class NavItem(tk.Canvas):
         self._paint_icon()
 
     def _paint_icon(self) -> None:
-        """The page's line icon; the selected page's gets a red dot at its corner."""
+        """The page's line icon; the selected page's gets a red dot at its corner, one with
+        changes not applied an amber one."""
         color = theme.TEXT if (self._selected or self._hover) else theme.MUTED
-        dot = theme.ACCENT if self._selected else None
+        dot = theme.ACCENT if self._selected else (theme.WARNING if self._pending else None)
         self.itemconfigure(self._icon, image=self.ui.glyph(self._glyph, 18, color, self._motion.t, dot))
 
 
@@ -271,6 +283,11 @@ class Sidebar:
     def set_page(self, page: int) -> None:
         for item in self.items:
             item.set_selected(item.page_index == page)
+
+    def set_pending(self, page: int, pending: bool) -> None:
+        for item in self.items:
+            if item.page_index == page:
+                item.set_pending(pending)
 
     def set_connection(self, label: str, dot: str) -> None:
         self.conn_chip.set(short_connection(label), dot, connection_glyph(label))

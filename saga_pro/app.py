@@ -111,6 +111,7 @@ APP_ICON_FILE = os.path.join(ASSETS_DIR, "app.ico")
 WINDOW_ICON_SIZES = (64, 48, 40, 32, 24, 20, 16)
 
 PREVIEW_HINT = "Previewing on the mouse · Apply now or Save to mouse to keep the effect."
+UNSAVED = "Unsaved changes · Apply now or Save to mouse to keep them, Reset to undo them."
 
 # Tooltips of Apply now / Save to mouse
 TIPS = {
@@ -310,6 +311,12 @@ class SagaProApp:
         self._ui_loaded_src: Optional[str] = None   # DPI table last loaded into the rows...
         self._ui_loaded_fp: Optional[str] = None    # ...and how the rows looked right after
         self._light_live = self.memory.get("lighting_live")
+        # Pages holding changes the mouse does not have, and the lighting the mouse has as it was
+        # last seen here ((index, preset) for Reset), and what the status bar showed before saying so
+        self._dpi_dirty = self._light_dirty = False
+        self._light_clean: Optional[Tuple[int, Preset]] = None
+        self._status: Tuple[str, str] = ("", "info")
+        self._status_before_unsaved: Tuple[str, str] = ("", "info")
         self._light_seq = 0              # newest lighting upload; the buttons wait for it
         self._light_flash: Optional[Tuple[int, bool]] = None    # (seq, save) of an Apply/Save click
         self._light_writing = False
@@ -659,6 +666,8 @@ class SagaProApp:
             self._tips["dpi_apply"] = self._tips["dpi_save"] = reason
         self.apply_live_btn.set_enabled(apply_on)
         self.save_btn.set_enabled(save_on)
+        self._dpi_dirty = (live is not None and not self._dpi_writing
+                           and fingerprint(ui_value) != fingerprint(table_fingerprint(live)))
 
         # Lighting: both the live and the saved effect are remembered (the mouse can't tell).
         key = lighting_key(lighting_target(self.light_cfg))
@@ -671,6 +680,48 @@ class SagaProApp:
                                            TIPS["light_save" if save_on else "light_save_same"])
         else:
             self.lighting_page.set_actions(False, False, reason, reason)
+        live_key = lighting_key(self._light_live)
+        if live_key is not None and key == live_key:     # as on the mouse: what Reset would put back
+            cfg = self.light_cfg
+            self._light_clean = (cfg.index_of(cfg.active_id), cfg.active.copy())
+        self._light_dirty = live_key is not None and not self._light_writing and key != live_key
+        self._show_unsaved()
+
+    def _show_unsaved(self) -> None:
+        """Changes not applied: Reset on their page, an amber dot on the other page's tab, and
+        the status bar says so (instead of "Synced", not over a message of a write or an error)."""
+        page = self.page_var.get()
+        self.performance_page.set_reset(self._dpi_dirty)
+        self.lighting_page.set_reset(self._light_dirty and self._light_clean is not None)
+        dirty = {PAGE_PERFORMANCE: self._dpi_dirty, PAGE_LIGHTING: self._light_dirty}
+        for p, d in dirty.items():
+            self.sidebar.set_pending(p, d and p != page)
+        msg, kind = self._status
+        if dirty.get(page, False):
+            if msg != UNSAVED and (kind == "ok" or not msg):
+                self._status_before_unsaved = (msg, kind)
+                self._set_status(UNSAVED, kind="warn")
+        elif msg == UNSAVED:
+            before = self._status_before_unsaved
+            with self.state_lock:
+                live = self.dpi_table
+            if not before[0] and page == PAGE_PERFORMANCE and live is not None:
+                before = (f"Synced · {live.active_dpi} DPI · {live.polling_rate} Hz", "ok")
+            self._set_status(*before)
+
+    def reset_dpi_ui(self) -> None:
+        """Reset on Performance: the stages and polling rate as the mouse has them."""
+        with self.state_lock:
+            live = self.dpi_table
+        if live is not None:
+            self._load_table_to_ui(live)
+            self._update_actions()
+
+    def reset_lighting(self) -> None:
+        """Reset on Lighting: the effect as the mouse has it (it was last seen here)."""
+        if self._light_clean is not None:
+            index, preset = self._light_clean
+            self.lighting_page.restore_preset(index, preset.copy())
 
     def _set_light_live(self, live: Optional[dict], persist: bool = True) -> None:
         self._light_live = live
@@ -715,6 +766,7 @@ class SagaProApp:
         elif page == PAGE_SETTINGS:
             self.settings_page.refresh()
         self._update_stream()
+        self._show_unsaved()
 
     def _refresh_extras(self) -> None:
         """The Battery / Settings page and the tray panel, when they can be seen."""
@@ -952,7 +1004,9 @@ class SagaProApp:
             "ok": ("check", theme.SUCCESS),
             "error": ("error", theme.DANGER),
             "busy": ("sync", theme.MUTED),
+            "warn": ("error", theme.WARNING),
         }.get(kind, (None, theme.MUTED))
+        self._status = (msg, kind)
         self.status_icon.configure(text=self.ui.icon(icon) if icon else "", fg=color)
         self.status_text.configure(text=msg, fg=theme.DANGER if kind == "error" else theme.MUTED)
 
@@ -1380,12 +1434,7 @@ class SagaProApp:
             src = fingerprint(table_fingerprint(table))
             unedited = self._ui_loaded_fp is not None and self._ui_fp() == self._ui_loaded_fp
             if not silent or (unedited and src != self._ui_loaded_src):
-                self.polling_var.set(table.polling_rate)
-                self.performance_page.refresh_polling()
-                for i, stage in enumerate(table.stages):
-                    self.stage_rows[i].load_stage(stage)
-                self.set_active_stage(table.active_stage, enable=False)
-                self._ui_loaded_src, self._ui_loaded_fp = src, self._ui_fp()
+                self._load_table_to_ui(table)
 
         with self.state_lock:
             light, self.light_state = self.light_state, None
@@ -1408,6 +1457,15 @@ class SagaProApp:
             self._set_status("Connection changed · waiting for the mouse...", kind="busy")
         elif not silent and table is not None:
             self._set_status(f"Synced · {table.active_dpi} DPI · {table.polling_rate} Hz", kind="ok")
+
+    def _load_table_to_ui(self, table: DpiTable) -> None:
+        """Show this DPI table (as read from the mouse) in the window."""
+        self.polling_var.set(table.polling_rate)
+        self.performance_page.refresh_polling()
+        for i, stage in enumerate(table.stages):
+            self.stage_rows[i].load_stage(stage)
+        self.set_active_stage(table.active_stage, enable=False)
+        self._ui_loaded_src, self._ui_loaded_fp = fingerprint(table_fingerprint(table)), self._ui_fp()
 
     def _battery_estimate(self, bat: BatteryInfo, table: Optional[DpiTable]) -> Optional[Estimate]:
         return self.battery_history.estimate(bat.level, bat.charge, table.polling_rate if table else None)

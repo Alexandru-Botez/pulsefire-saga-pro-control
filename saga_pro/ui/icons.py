@@ -444,6 +444,16 @@ def bolt_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     return _finish(p, dot)
 
 
+def undo_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """An arrow turning back: Reset (put back what the mouse has)."""
+    p = _pen(size, color)
+    p.line((8.5, 5), (4, 9.5), (8.5, 14))
+    p.line((4, 9.5), (14.5, 9.5))
+    p.arc(14.5, 14.25, 4.75, 270, 450)
+    p.line((14.5, 19), (9, 19))
+    return _finish(p, dot)
+
+
 def check_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     """A check mark: done (Saved, Applied)."""
     p = _pen(size, color)

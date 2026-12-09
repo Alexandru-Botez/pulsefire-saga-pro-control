@@ -197,6 +197,48 @@ class LightingPageTests(unittest.TestCase):
             self.assertEqual(self.cfg.active_id, self.cfg.presets[row].id)
         ev(pl, "<MouseWheel>", 20, 20, delta=-120)
 
+    def test_preset_delete_asks_in_the_row(self):
+        """No system dialog: the row asks "Delete?" with Cancel and Delete, for a few seconds."""
+        pl = self.page.preset_list
+        n, target = len(self.cfg.presets), self.cfg.presets[2]
+
+        def press(tag: str) -> None:
+            x0, y0, x1, y1 = pl.bbox(tag)
+            click(pl, (x0 + x1) / 2, (y0 + y1) / 2 - pl.canvasy(0))
+            pump(self.root)
+
+        with mock.patch("tkinter.messagebox.askyesno", side_effect=AssertionError("a system dialog")):
+            pl.ask_delete(target.id)
+            pump(self.root)
+            texts = [pl.itemcget(i, "text") for i in pl.find_all() if pl.type(i) == "text"]
+            self.assertIn("Delete?", texts)
+            self.assertNotIn(target.name, texts)                  # the row asks instead of showing its name
+            self.assertEqual(len(self.cfg.presets), n)
+            press("confirm_cancel")
+            self.assertIsNone(pl._confirm)
+            self.assertEqual(len(self.cfg.presets), n)
+            pl.ask_delete(target.id)
+            self.assertTrue(pl.bind("<Escape>"))
+            pl.cancel_delete()                                     # Esc (the hidden window has no focus here)
+            pump(self.root)
+            self.assertIsNone(pl._confirm)
+            with mock.patch.object(type(pl), "CONFIRM_MS", 50):   # ...and so does waiting
+                pl.ask_delete(target.id)
+                pump(self.root, 0.3)
+            self.assertIsNone(pl._confirm)
+            pl.ask_delete(target.id)
+            pump(self.root)
+            press("confirm_delete")
+        self.assertEqual(len(self.cfg.presets), n - 1)
+        self.assertNotIn(target.id, [p.id for p in self.cfg.presets])
+        self.assertIn("list", self.ctl.changes)
+        # the last preset is kept
+        while len(self.cfg.presets) > 1:
+            self.page.delete_preset(self.cfg.presets[-1].id)
+        pl.ask_delete(self.cfg.presets[0].id)
+        self.assertIsNone(pl._confirm)
+        self.assertEqual(self.ctl.status[-1], ("Keep at least one preset.", "error"))
+
     def test_speed_and_brightness_sliders(self):
         self.select("Sunset wave")
         for slider in (self.page.speed_slider, self.page.bri_slider):
@@ -880,6 +922,60 @@ class AppTests(unittest.TestCase):
         app.dpi_ui_changed()
         pump(app.root)
         self.assertTrue(app.apply_live_btn.enabled and app.save_btn.enabled)
+
+    def test_unsaved_changes_are_shown_and_can_be_reset(self):
+        app = self.start(FakeMouse())
+        perf, page = app.performance_page, app.lighting_page
+        nav = {item.page_index: item for item in app.sidebar.items}
+        app.select_page(A.PAGE_PERFORMANCE)
+        pump(app.root)
+        self.assertFalse(perf.reset_btn.winfo_manager())
+        app.stage_rows[0].set_dpi(1200)
+        pump(app.root)
+        self.assertEqual(app._status, (A.UNSAVED, "warn"))        # not "Synced" any more
+        self.assertTrue(perf.reset_btn.winfo_manager())
+        self.assertFalse(nav[A.PAGE_PERFORMANCE].pending)          # its page is the one open
+        app.select_page(A.PAGE_LIGHTING)
+        pump(app.root)
+        self.assertTrue(nav[A.PAGE_PERFORMANCE].pending)           # left with changes: amber dot
+        self.assertNotEqual(app._status[0], A.UNSAVED)
+        app.select_page(A.PAGE_PERFORMANCE)
+        pump(app.root)
+        self.assertEqual(app._status[0], A.UNSAVED)
+        app.reset_dpi_ui()
+        pump(app.root)
+        self.assertEqual(app.stage_rows[0].dpi, 400)                # as the mouse has it
+        self.assertFalse(app._dpi_dirty or perf.reset_btn.winfo_manager() or nav[A.PAGE_PERFORMANCE].pending)
+        self.assertTrue(app._status[0].startswith("Synced"))
+        # an error is not covered by the notice
+        app.stage_rows[0].set_dpi(1200)
+        app._set_status("Write failed: test", kind="error")
+        app._update_actions()
+        self.assertEqual(app._status[1], "error")
+        app.reset_dpi_ui()
+
+        # Lighting: Reset puts back the effect last seen on the mouse, even a deleted preset
+        app.lighting_apply(save=False)
+        self.wait_idle(app)
+        app.select_page(A.PAGE_LIGHTING)
+        pump(app.root)
+        self.assertFalse(page.reset_btn.winfo_manager())
+        before = app.light_cfg.active.copy()
+        page._on_effect("breathing" if before.effect != "breathing" else "wave")
+        pump(app.root)
+        self.assertTrue(app._light_dirty and page.reset_btn.winfo_manager())
+        app.reset_lighting()
+        pump(app.root)
+        self.assertEqual(app.light_cfg.active.signature(), before.signature())
+        self.assertFalse(app._light_dirty or page.reset_btn.winfo_manager())
+        other = next(p for p in app.light_cfg.presets if p.id != before.id)
+        page.select_preset(other.id)
+        page.delete_preset(before.id)
+        pump(app.root)
+        app.reset_lighting()
+        pump(app.root)
+        self.assertEqual(app.light_cfg.active_id, before.id)
+        self.assertEqual(app.light_cfg.active.signature(), before.signature())
 
     def test_buttons_are_disabled_without_a_mouse(self):
         app = self.start(FakeMouse(connected=False))

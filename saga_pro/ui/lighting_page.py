@@ -12,7 +12,6 @@ from __future__ import annotations
 import time
 import tkinter as tk
 import uuid
-from tkinter import messagebox
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import theme
@@ -422,6 +421,7 @@ class ColorEditor(tk.Canvas):
 
 class PresetList(tk.Canvas):
     ROW_H = 30
+    CONFIRM_MS = 4000       # how long a row asks "Delete?" before going back
 
     def __init__(self, parent: tk.Misc, ui: Ui, width: int, page: "LightingPage") -> None:
         self.ui = ui
@@ -432,7 +432,10 @@ class PresetList(tk.Canvas):
         self._hover: Optional[int] = None
         self._imgs: List[tk.PhotoImage] = []
         self._entry: Optional[tk.Entry] = None
+        self._confirm: Optional[str] = None       # id of the preset whose row asks "Delete?"
+        self._confirm_job: Optional[str] = None
         self.bind("<Motion>", self._on_motion)
+        self.bind("<Escape>", lambda e: self.cancel_delete())
         self.bind("<Leave>", lambda e: self._set_hover(None))
         self.bind("<Button-1>", self._on_click)
         self.bind("<Double-Button-1>", self._on_double)
@@ -454,7 +457,7 @@ class PresetList(tk.Canvas):
     def _icon_hit(self, e: tk.Event) -> Optional[str]:
         for item in self.find_overlapping(e.x - 2, self.canvasy(e.y) - 2, e.x + 2, self.canvasy(e.y) + 2):
             for tag in self.gettags(item):
-                if tag in ("rename", "delete"):
+                if tag in ("rename", "delete", "confirm_delete", "confirm_cancel"):
                     return tag
         return None
 
@@ -464,12 +467,38 @@ class PresetList(tk.Canvas):
             return
         icon = self._icon_hit(e)
         preset = self.page.cfg.presets[i]
+        if self._confirm is not None:
+            asked = self._confirm
+            self.cancel_delete()
+            if icon == "confirm_delete":
+                self.page.delete_preset(asked)
+            if preset.id == asked:
+                return                              # Delete, Cancel, or a click elsewhere on that row
         if icon == "rename":
             self.start_rename(i)
         elif icon == "delete":
-            self.page.delete_preset(preset.id)
+            self.ask_delete(preset.id)
         else:
             self.page.select_preset(preset.id)
+
+    def ask_delete(self, preset_id: str) -> None:
+        """The row turns into "Delete?" with Delete and Cancel for a few seconds (Esc cancels)."""
+        if len(self.page.cfg.presets) <= 1:
+            self.page.ctl.set_status("Keep at least one preset.", kind="error")
+            return
+        self.cancel_delete()
+        self._confirm = preset_id
+        self._confirm_job = self.after(self.CONFIRM_MS, self.cancel_delete)
+        self.focus_set()                            # for Esc
+        self.redraw()
+
+    def cancel_delete(self) -> None:
+        if self._confirm_job is not None:
+            self.after_cancel(self._confirm_job)
+            self._confirm_job = None
+        if self._confirm is not None:
+            self._confirm = None
+            self.redraw()
 
     def _on_double(self, e: tk.Event) -> None:
         i = self._row_at(e.y)
@@ -506,6 +535,9 @@ class PresetList(tk.Canvas):
         active = self.page.cfg.active_id
         for i, p in enumerate(presets):
             y = i * rh
+            if p.id == self._confirm:
+                self._draw_confirm(y, p)
+                continue
             is_active, hov = p.id == active, i == self._hover
             if is_active or hov:
                 img = ui.rrect(self._width, rh - px(2), px(6), theme.SURFACE_2 if is_active else theme.SURFACE_HOVER,
@@ -525,6 +557,27 @@ class PresetList(tk.Canvas):
                 for tag, icon, dx in (("delete", "delete", 14), ("rename", "edit", 38)):
                     self.create_text(self._width - px(dx), y + rh / 2, text=ui.icon(icon), font=ui.font("icon_small"),
                                      fill=theme.TEXT_3, tags=(tag,), activefill=WHITE)
+
+    def _draw_confirm(self, y: int, preset: Preset) -> None:
+        """A row asking "Delete?", with Cancel and a red Delete on the right."""
+        ui, px = self.ui, self.ui.px
+        rh = px(self.ROW_H)
+        img = ui.rrect(self._width, rh - px(2), px(6), theme.SURFACE_2, theme.SURFACE, theme.DANGER, max(1, px(1)))
+        self._imgs.append(img)
+        self.create_image(0, y + px(1), image=img, anchor="nw")
+        font, bh = ui.font("chip"), rh - px(10)
+        x = self._width - px(5)
+        for tag, text, fill, border, fg in (("confirm_delete", "Delete", theme.ACCENT, None, WHITE),
+                                            ("confirm_cancel", "Cancel", theme.SURFACE_2, theme.BORDER_STRONG,
+                                             theme.TEXT_2)):
+            bw = ui.measure(text, "chip") + px(16)
+            x -= bw
+            pill = ui.rrect(bw, bh, px(4), fill, theme.SURFACE_2, border, max(1, px(1)) if border else 0)
+            self._imgs.append(pill)
+            self.create_image(x, y + rh / 2, image=pill, anchor="w", tags=(tag,))
+            self.create_text(x + bw / 2, y + rh / 2, text=text, font=font, fill=fg, tags=(tag,))
+            x -= px(6)
+        self.create_text(px(10), y + rh / 2, text="Delete?", anchor="w", font=ui.font("small"), fill=theme.TEXT)
 
     def start_rename(self, i: int) -> None:
         if self._entry is not None:
@@ -721,6 +774,10 @@ class LightingPage:
         self._tips = {"apply": "", "save": ""}
         Tooltip(self.apply_btn, ui, lambda: self._tips["apply"])
         Tooltip(self.save_btn, ui, lambda: self._tips["save"])
+        # Reset: only while the effect differs from the one on the mouse (set_reset)
+        self.reset_btn = Button(title, ui, "Reset", lambda: self.ctl.reset_lighting(), variant="secondary",
+                                width=84, height=32, icon=icons.undo_glyph, icon_size=14, icon_gap=6)
+        Tooltip(self.reset_btn, ui, lambda: "Put back the effect the mouse has now.")
 
         body = tk.Frame(self.frame, bg=theme.BG)
         body.pack(fill="both", expand=True, pady=(px(10), 0))
@@ -874,6 +931,27 @@ class LightingPage:
             self.bri_slider.set_value(brightness)
             self.bri_label.configure(text=f"{brightness}%")
 
+    def set_reset(self, shown: bool) -> None:
+        """Show Reset (left of Apply now) while the effect differs from the mouse's."""
+        if shown and not self.reset_btn.winfo_manager():
+            self.reset_btn.pack(side="right", padx=(0, self.ui.px(8)), after=self.apply_btn)
+        elif not shown and self.reset_btn.winfo_manager():
+            self.reset_btn.pack_forget()
+
+    def restore_preset(self, index: int, preset: Preset) -> None:
+        """Reset: make `preset` (as it was on the mouse) the active one again, put back at
+        `index` if it was deleted since."""
+        i = self.cfg.index_of(preset.id)
+        if i >= 0:
+            self.cfg.presets[i] = preset
+        else:
+            self.cfg.presets.insert(min(index, len(self.cfg.presets)), preset)
+        self.cfg.active_id = preset.id
+        self._t0 = time.monotonic()
+        self.load_active()
+        self.preset_list.ensure_visible(self.cfg.index_of(preset.id))
+        self.ctl.lighting_changed("select")
+
     def set_actions(self, apply_enabled: bool, save_enabled: bool, apply_tip: str = "", save_tip: str = "") -> None:
         """Enable Apply now / Save to mouse only when they would change something."""
         self.apply_btn.set_enabled(apply_enabled)
@@ -958,11 +1036,7 @@ class LightingPage:
         if len(self.cfg.presets) <= 1:
             self.ctl.set_status("Keep at least one preset.", kind="error")
             return
-        name = self.cfg.presets[i].name
-        if not messagebox.askyesno("Delete preset", f"Delete the preset “{name}”?",
-                                   parent=self.frame.winfo_toplevel()):
-            return
-        del self.cfg.presets[i]
+        del self.cfg.presets[i]       # asked in the row first (PresetList.ask_delete)
         if self.cfg.active_id == preset_id:
             self.cfg.active_id = self.cfg.presets[min(i, len(self.cfg.presets) - 1)].id
             self._t0 = time.monotonic()
