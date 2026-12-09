@@ -516,6 +516,33 @@ def lock_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     return _finish(p, dot)
 
 
+def bell_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A bell: notifications."""
+    p = _pen(size, color)
+    p.line((12, 3), (12, 4.6))
+    p.arc(12, 10.6, 5.6, 180, 360)
+    p.line((6.4, 10.6), (6.4, 14.6), (4.6, 17.4), (19.4, 17.4), (17.6, 14.6), (17.6, 10.6))
+    p.arc(12, 19.2, 2.2, 0, 180)
+    return _finish(p, dot)
+
+
+def funnel_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A funnel: a filter (the double-click filter)."""
+    p = _pen(size, color)
+    p.line((4, 5), (20, 5), (14, 12.5), (14, 19), (10, 20.8), (10, 12.5), (4, 5))
+    return _finish(p, dot)
+
+
+def page_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A page with lines of text and a folded corner: a log file."""
+    p = _pen(size, color)
+    p.line((14, 3), (6, 3), (6, 21), (18.5, 21), (18.5, 7.5), (14, 3))
+    p.line((14, 3), (14, 7.5), (18.5, 7.5))
+    p.line((9, 12), (15.5, 12))
+    p.line((9, 16), (15.5, 16))
+    return _finish(p, dot)
+
+
 for _g in (gauge_glyph, bulb_glyph, battery_line_glyph, sliders_line_glyph):
     _g.motion = "hold"          # type: ignore[attr-defined]
 refresh_glyph.motion = "loop"   # type: ignore[attr-defined]

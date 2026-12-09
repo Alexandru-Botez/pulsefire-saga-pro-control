@@ -19,6 +19,7 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **Animation effects off in Windows**: switches move at once and the on-screen DPI appears and goes without fading.
 - The tray panel's last line now says the lights are saved to the mouse too.
 - Settings: the line under "Show DPI changes on screen" is gone (the same words show when pointing at the title, like the other settings).
+- Settings: each option has its icon on the left. The Performance page no longer has its own "Show the DPI on screen" switch: it is in Settings and in the tray panel.
 
 ### Fixed
 

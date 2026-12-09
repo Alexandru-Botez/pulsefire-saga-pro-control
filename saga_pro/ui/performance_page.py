@@ -271,7 +271,7 @@ class PerformancePage:
                                 icon=icons.undo_glyph, icon_size=14, icon_gap=6)
         Tooltip(self.reset_btn, ui, lambda: "Put back the settings the mouse has now.")
 
-        # Hero: the active stage's DPI, quick set, on-screen indicator
+        # Hero: the active stage's DPI and quick set (the on-screen DPI is in Settings and the tray)
         hero = tk.Frame(self.frame, bg=theme.BG, height=px(60))
         hero.pack(fill="x", pady=(px(10), 0))
         hero.pack_propagate(False)
@@ -297,19 +297,6 @@ class PerformancePage:
                        width=46, height=24, radius=4)
             b.pack(side="left", padx=(px(4), 0))
             Tooltip(b, ui, lambda v=val: f"Set the active stage to {v} DPI")
-        osd = tk.Frame(tools, bg=theme.BG)
-        osd.pack(anchor="e", pady=(px(8), 0))
-        sw = Toggle(osd, ui, app.dpi_overlay_var, app._on_dpi_overlay_switch, width=26, height=14, bg=theme.BG)
-        sw.pack(side="right")
-        box, lbl = icon_label(osd, ui, icons.screen_glyph, "Show the DPI on screen when it changes", "label",
-                              theme.TEXT_2, theme.BG, icon_color=theme.MUTED, cursor="hand2")
-        box.pack(side="right", padx=(0, px(8)))
-        for w in box.winfo_children():
-            w.bind("<Button-1>", lambda e: app.toggle_dpi_overlay())
-        tip = ("When the DPI stage changes (DPI button on the mouse, tray), show the new DPI for a "
-               "moment at the bottom of the screen.")
-        for w in (sw, lbl):
-            Tooltip(w, ui, lambda: tip)
 
         # One scale for all stages
         self.scale = DpiScale(self.frame, ui, width, self._on_scale)

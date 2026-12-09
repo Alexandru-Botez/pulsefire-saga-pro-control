@@ -493,6 +493,16 @@ class WindowPagesTests(unittest.TestCase):
             self.assertFalse([t for t in texts if gone in t], gone)
         self.assertIn("worn switch", page.filter_tip)
         self.assertIn("errors", page.log_tip)
+        self.assertEqual(len(page.tiles), 5)                        # an icon for each setting
+        perf = []
+
+        def walk_perf(w):
+            if isinstance(w, tk.Label):
+                perf.append(w.cget("text"))
+            for child in w.winfo_children():
+                walk_perf(child)
+        walk_perf(app.performance_page.frame)
+        self.assertFalse([t for t in perf if "on screen" in t])     # only in Settings and the tray now
         self.assertEqual(page.version_label.master, page.frame)
         self.assertTrue(page.version_label.cget("text").startswith("Pulsefire Saga Pro Control "))
 
