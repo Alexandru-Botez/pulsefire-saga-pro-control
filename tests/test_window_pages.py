@@ -461,6 +461,32 @@ class WindowPagesTests(unittest.TestCase):
         self.assertIsNone(app.battery_page.chart.forecast)
         self.assertEqual(app.battery_page.drain_bars, [])
 
+    def test_settings_page_texts(self):
+        """Only the DPI indicator has a line under it; the filter and the log explain themselves
+        when pointed at; the version is under the card."""
+        app = self.start(FakeMouse())
+        page = app.settings_page
+        texts = []
+
+        def walk(w):
+            if isinstance(w, tk.Label):
+                texts.append(w.cget("text"))
+            for child in w.winfo_children():
+                walk(child)
+        walk(page.card)
+        for title in ("Start with Windows", "Show DPI changes on screen", "Low battery notifications",
+                      "Also when fully charged", "Double-click filter", "Diagnostics log"):
+            self.assertIn(title, texts)
+        self.assertNotIn("Battery notifications", texts)
+        for gone in ("Start minimized", "the level on the right", "worn switch", "What the app did",
+                     "Pulsefire Saga Pro Control"):
+            self.assertFalse([t for t in texts if gone in t], gone)
+        self.assertIn("Show the new DPI", " ".join(texts))
+        self.assertIn("worn switch", page.filter_tip)
+        self.assertIn("errors", page.log_tip)
+        self.assertEqual(page.version_label.master, page.frame)
+        self.assertTrue(page.version_label.cget("text").startswith("Pulsefire Saga Pro Control "))
+
     def test_settings_page_shows_the_filter_count(self):
         app = self.start(FakeMouse())
         app.show_window(refresh=False)

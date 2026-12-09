@@ -16,7 +16,8 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ### Changed
 - **Battery page, new layout**: the read-outs (now, time left, average drain, last full) are in a column on the left, the chart is larger on the right, with the Health / Charges card under it.
-- **Battery notifications moved to the Settings page** (they are still in the tray icon's menu): the low level (off, 5, 10, 15 %) and *Also when fully charged*.
+- **Battery notifications moved to the Settings page** (they are still in the tray icon's menu): *Low battery notifications* (off, 5, 10, 15 %) and *Also when fully charged*.
+- **Settings, shorter**: no line of text under *Start with Windows* and the battery notifications; the double-click filter and the diagnostics log explain themselves when you point at their names. The version is under the card. Room is left for more settings.
 - **New fonts**: Inter for words (Inter Display for the big numbers and titles) and JetBrains Mono for numbers that line up, instead of Segoe UI and Consolas. They come with the app (SIL Open Font License, in `saga_pro/fonts`) and are loaded for the app only: nothing is installed in Windows. If they cannot be loaded the app uses Segoe UI and Consolas as before.
 - **Battery time left follows your lights**: each battery reading is now stored with the lights (off, dim, on) and polling rate of that moment, and the time left and the average drain count the time spent with the settings you have now 20 times more than the rest, and recent days more than old ones (a week-old day half as much). Switching the lights off (or on) now shows in the estimate within a percent or two instead of up to two weeks later. History recorded before this counts as unknown settings. The Battery page says which settings the drain is for.
 - **Battery history is kept for a year** instead of 60 days (one line per percent: a few hundred KB at most), so the estimate for settings you use rarely has data to go on.
@@ -24,7 +25,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ### Fixed
 - **Lighting**: the speed slider's knob was cut off at the bottom of the panel.
-- **Settings**: with the double-click filter on, its count pushed the last row (the version) out of the page. The DPI indicator's description is shorter and the version is now under *Diagnostics log*.
+- **Settings**: with the double-click filter on, its count pushed the last row (the version) out of the page.
 
 ## [1.4.1] - 2026-12-03
 

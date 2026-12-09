@@ -1,7 +1,8 @@
 """
 Settings page: start with Windows, the on-screen DPI indicator, the battery notifications, the
 double-click filter, the diagnostics log and the version. Each switch is bound to the same
-variable as the tray panel's (the battery notifications are also in the tray icon's menu).
+variable as the tray panel's (the battery notifications are also in the tray icon's menu). Only
+the DPI indicator has a line under it; the filter and the log explain themselves when pointed at.
 """
 
 from __future__ import annotations
@@ -38,31 +39,29 @@ class SettingsPage:
         self._inner = width - 36
         body = card.body
         self._first = True
-        self._row(body, "Start with Windows",
-                  "Start minimized in the tray when you sign in to Windows.",
-                  toggle=(app.startup_var, app._on_startup_checkbox))
+        self._row(body, "Start with Windows", toggle=(app.startup_var, app._on_startup_checkbox))
         self._row(body, "Show DPI changes on screen",
                   "Show the new DPI at the bottom of the screen for a moment when the stage changes.",
                   toggle=(app.dpi_overlay_var, app._on_dpi_overlay_switch))
         self._battery_row(body)
-        self.filter_desc = self._row(
-            body, "Double-click filter",
-            f"For a worn switch that clicks twice when pressed once: a second click less than {REPRESS_MS:.0f} ms "
-            f"after the first, faster than any finger, is dropped. Works for every mouse on this PC.",
-            toggle=(app.click_filter_var, app._on_click_filter_switch))
-        self.filter_count = make_label(self.filter_desc.master, ui, "", "label", theme.TEXT_2, theme.SURFACE)
+        self.filter_tip = (f"For a worn switch that clicks twice when pressed once: a second click less than "
+                           f"{REPRESS_MS:.0f} ms after the first, faster than any finger, is dropped. Works for "
+                           f"every mouse on this PC.")
+        holder = self._row(body, "Double-click filter", tip=self.filter_tip,
+                           toggle=(app.click_filter_var, app._on_click_filter_switch))
+        self.filter_count = make_label(holder, ui, "", "label", theme.TEXT_2, theme.SURFACE)
         self.filter_count.pack(anchor="w", pady=(px(3), 0))
-        log = self._row(body, "Diagnostics log",
-                        "What the app did and any errors, in a text file: useful when something goes wrong.",
-                        button=("Open log", app.open_log))
-        # The version under the last row: its own row did not fit with the filter's count shown
-        make_label(log.master, ui, f"Pulsefire Saga Pro Control {__version__} · lightweight NGENUITY replacement · "
-                                   f"no account, no telemetry", "tiny", theme.MUTED, theme.SURFACE,
-                   anchor="w").pack(anchor="w", pady=(px(6), 0))
+        self.log_tip = "What the app did and any errors, in a text file: useful when something goes wrong."
+        self._row(body, "Diagnostics log", tip=self.log_tip, button=("Open log", app.open_log))
+        # The version, under the card
+        self.version_label = make_label(self.frame, ui, f"Pulsefire Saga Pro Control {__version__} · lightweight "
+                                                        f"NGENUITY replacement · no account, no telemetry",
+                                        "tiny", theme.MUTED, theme.BG, anchor="w")
+        self.version_label.pack(anchor="w", padx=(px(18), 0), pady=(px(8), 0))
         self.refresh()
 
     def _battery_row(self, parent: tk.Widget) -> None:
-        """Battery notifications: the low level (off, 5, 10, 15 %) and when fully charged."""
+        """Low battery notifications (off, 5, 10, 15 %), and when fully charged."""
         ui, px, app = self.ui, self.ui.px, self.app
         self.alert_var = tk.IntVar(value=app.settings.get("low_battery_alert"))
         self.full_var = tk.BooleanVar(value=app.settings.get("full_charge_alert"))
@@ -75,10 +74,7 @@ class SettingsPage:
         Tooltip(self.alert_seg, ui, lambda: "A Windows notification when the battery drops to this level.")
         holder = tk.Frame(row, bg=theme.SURFACE)
         holder.pack(side="left", fill="x", expand=True)
-        make_label(holder, ui, "Battery notifications", "body", theme.TEXT, theme.SURFACE).pack(anchor="w")
-        make_label(holder, ui, "A Windows notification when the battery gets low (the level on the right).",
-                   "tiny", theme.MUTED, theme.SURFACE, justify="left", anchor="w",
-                   wraplength=px(self._inner - ALERT_SEG_W - 40)).pack(anchor="w", pady=(px(2), 0))
+        make_label(holder, ui, "Low battery notifications", "body", theme.TEXT, theme.SURFACE).pack(anchor="w")
         full = tk.Frame(holder, bg=theme.SURFACE)
         full.pack(anchor="w", pady=(px(6), 0))
         Toggle(full, ui, self.full_var, self._on_full, width=26, height=14).pack(side="left")
@@ -99,8 +95,11 @@ class SettingsPage:
         self.alert_seg.refresh()
         self.full_var.set(self.app.settings.get("full_charge_alert"))
 
-    def _row(self, parent: tk.Widget, title: str, desc: str,
-             toggle: Optional[tuple] = None, button: Optional[tuple] = None) -> tk.Label:
+    def _row(self, parent: tk.Widget, title: str, desc: str = "", tip: str = "",
+             toggle: Optional[tuple] = None, button: Optional[tuple] = None) -> tk.Frame:
+        """A setting: its title (a click on it flips the switch), a line under it if `desc`, a
+        hint when pointing at the title if `tip`, the switch or button on the right. Returns the
+        title's column, for more under it."""
         ui, px = self.ui, self.ui.px
         if not self._first:
             tk.Frame(parent, bg=theme.HAIRLINE, height=max(1, px(1))).pack(fill="x")
@@ -125,10 +124,12 @@ class SettingsPage:
             var, command = toggle
             lbl.configure(cursor="hand2")
             lbl.bind("<Button-1>", lambda e, v=var, c=command: (v.set(not v.get()), c()))
-        desc_lbl = make_label(holder, ui, desc, "tiny", theme.MUTED, theme.SURFACE, justify="left", anchor="w",
-                              wraplength=px(self._inner - control_w - 40))
-        desc_lbl.pack(anchor="w", pady=(px(2), 0))
-        return desc_lbl
+        if tip:
+            Tooltip(lbl, ui, lambda: tip, width=300)
+        if desc:
+            make_label(holder, ui, desc, "tiny", theme.MUTED, theme.SURFACE, justify="left", anchor="w",
+                       wraplength=px(self._inner - control_w - 40)).pack(anchor="w", pady=(px(2), 0))
+        return holder
 
     def refresh(self) -> None:
         app = self.app
