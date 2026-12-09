@@ -41,7 +41,7 @@ python -m unittest discover -s tests -t .
 ```
 No mouse needed. GitHub Actions runs the tests on every push.
 
-**Release**: bump `saga_pro/version.py`, move the *Unreleased* notes in `CHANGELOG.md` to a dated section, commit, then `git tag vx.y.z` and `git push origin main vx.y.z`. The Release workflow checks, tests and publishes.
+**Release**: bump `saga_pro/version.py`, move the *Unreleased* notes in `CHANGELOG.md` to a dated section, commit, then `git tag vx.y` and `git push origin main vx.y` (versions are MAJOR.MINOR). The Release workflow checks, tests and publishes.
 
 ## Credits
 Animations and line icons take cues from [ui-catalogue](https://github.com/Danil0v3s/ui-catalogue) examples by Noman, Peter Piekarczyk, Drawsgood, xavier, lochie, Ali Grids, rauno, Shiv and Sebastiano Guerriero, redrawn from scratch for Tk.

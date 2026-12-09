@@ -1,10 +1,13 @@
 # Changelog
 
 All notable changes to Pulsefire Saga Pro Control. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
-[Semantic Versioning](https://semver.org/).
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions are MAJOR.MINOR: the MINOR
+goes up with each release, the MAJOR with a big change. Releases before 2.0 were numbered
+1.0.0 to 1.4.1 and are now 1.0 to 1.5 (1.4.1 is 1.5).
 
 ## [Unreleased]
+
+## [2.0] - 2026-12-09
 
 ### Added
 - **Battery page, drain for each lights setting**: under the Average drain value, a row each for lights off, dim and on with a bar (on a fixed 0–30 %/day scale, so one setting known does not fill it) and the %/day, the setting you have now in green. A setting shows its number once it has 10 % used over a day at least (less is mostly chance, say a night asleep): before that "learning", and "not yet" for one you have not used. The tooltip also says how long a charge lasts with each.
@@ -15,6 +18,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - **Battery page, Health and last charges**: a card under the chart with a switch (it opens on *Charges*) between *Health* (the charge cycles so far, how long a charge lasts on average, and a line of the drain with the settings you have now, week by week until there are a few months of it, then month by month: rising with the same use means the battery holds less) and *Charges* (the last three: when, from what level, how long they took and lasted).
 
 ### Changed
+- **Version numbers have two parts** (2.0, 2.1...) instead of three; the releases before are renumbered 1.0 to 1.5.
 - **Battery page, new layout**: the read-outs (now, time left, average drain, last full) are in a column on the left, the chart is larger on the right, with the Health / Charges card under it.
 - **Battery notifications moved to the Settings page** (they are still in the tray icon's menu): *Low battery notifications* (off, 5, 10, 15 %) and *Also when fully charged*.
 - **Settings, shorter**: no line of text under *Start with Windows* and the battery notifications; the double-click filter and the diagnostics log explain themselves when you point at their names. The version is under the card. Room is left for more settings.
@@ -27,7 +31,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - **Lighting**: the speed slider's knob was cut off at the bottom of the panel.
 - **Settings**: with the double-click filter on, its count pushed the last row (the version) out of the page.
 
-## [1.4.1] - 2026-12-03
+## [1.5] - 2026-12-03
 
 ### Changed
 - **Tray panel**: the bar under the DPI stages is gone; the stages above it already show which one is active and its DPI. Only the stages switched on are shown, sharing the panel's width: a stage that is off could be clicked there and was switched on behind your back. Switch stages on or off in the window.
@@ -40,7 +44,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - The low-battery notification came again each time the app was restarted (or Windows started it) during the same discharge. The app now reads its battery history at start: if the battery already reached your level since the last charge, the notification was shown then and stays quiet.
 - Picking DPI stages quickly in the tray panel could lag and end with "DPI save failed: No ACK for command 32 01": each click saved the whole table to the mouse's memory, one after the other, and the busy mouse stopped answering. Now quick clicks collapse into one save of the last choice, and a write the mouse misses is sent again (up to 3 times).
 
-## [1.4.0] - 2026-12-02
+## [1.4] - 2026-12-02
 
 ### Added
 - **Motion**: the large DPI rolls to its new value like an odometer, digit by digit; the DPI scale's ticks light up in a wave up to the active stage when it changes (and stay brighter near it); the polling rate's selection slides over with a small spring; **Save to mouse** turns into **✓ Saved** for a moment once the mouse has it (**Apply now** into **✓ Applied**); the active stage's LED breathes softly and the battery arrow in the sidebar bobs. Everything is short, plays only when something changes or the window is shown, and stops while the app waits in the tray. Animations follow Windows' *Animation effects* setting: off there, off here.
@@ -51,7 +55,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - **New icons**: one family of line icons, drawn with the same stroke and round ends: a gauge, a bulb, a battery and sliders for the pages (the selected one gets a small red dot), plus icons for the battery and DPI read-outs, the connection (radio waves or a plug), on-screen DPI, the polling rate, **Apply now** and **Save to mouse**. The page icons and **Refresh** move when you point at them: the sliders slide, the bulb lights up, the battery fills, the refresh arrow turns once.
 - **Words instead of capitals**: labels and buttons are in Segoe UI and in sentence case ("Save to mouse", "Polling rate", "Stage 2 of 5", "~3.4 d left", "1 report every 1 ms"); Consolas stays for numbers and shortcuts. **Apply live** is now **Apply now**, and **Refresh** has its name next to its icon.
 
-## [1.3.0] - 2026-12-01
+## [1.3] - 2026-12-01
 
 ### Added
 - **Double-click filter** for a worn switch that sometimes clicks twice when pressed once: a second press less than 20 ms after the release, faster than any finger, is dropped. Off by default; switch it on on the Settings page, in the tray panel or in the tray menu. Works for every mouse on the PC; the Settings page and the tray panel count the double clicks it blocked.
@@ -64,7 +68,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - **New look and layout**: a darker, flatter "telemetry" style with monospaced labels and colored LEDs for the stages. The window now has a sidebar (mouse, connection, battery with ▼ on battery or ▲ while charging and the time left or to full, DPI and stage, pages) and four pages: **Performance** (DPI and polling rate), **Lighting**, **Battery** and **Settings**.
 - The battery alerts moved to the Battery page; *Start with Windows*, on-screen DPI, the double-click filter and the diagnostics log to the Settings page.
 
-## [1.2.0] - 2026-11-29
+## [1.2] - 2026-11-29
 
 ### Added
 - **Battery estimates** in the window, the tray tooltip and the tray menu: time left ("~3 days left") and, while charging, time to full ("Full in ~25 min"). They are learned from your own use (time asleep included) and get more precise over time; until there is enough data, time left shows HyperX's rating (up to 90 h at 1000 Hz, 30 h at 4000 Hz). No extra requests to the mouse.
@@ -80,7 +84,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - The code moved into a `saga_pro` folder (`device/` for the mouse, `ui/` for the look); the main folder keeps only the launcher, the docs and the assets. *Start with Windows* is updated to the new location on the next launch.
 - Shorter feature list in the README.
 
-## [1.1.0] - 2026-11-28
+## [1.1] - 2026-11-28
 
 ### Added
 - **New color picker**: a dark panel inside the app (shade square, hue bar, hex code, recent colors) replaces the white Windows dialog. On the Lighting page it opens from the color box (color, hex code and pencil) or from the rainbow **+** button; it is also used for the DPI stage colors. Changes show on the preview and on the mouse while you drag; **Esc** puts the old color back, **Enter**, **Done** or a click outside keeps the new one.
@@ -98,7 +102,7 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 - "No reply for command 50 02" in the status bar: when the wireless link drops for a moment, the app now asks again quietly and, if the mouse still does not answer, shows it as asleep instead of an error.
 - Colors picked with the new picker no longer pile up in memory (the image cache has a limit).
 
-## [1.0.0] - 2026-11-28
+## [1.0] - 2026-11-28
 
 First numbered release.
 
@@ -115,10 +119,11 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4.1...HEAD
-[1.4.1]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4.0...v1.4.1
-[1.4.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0.0...v1.1.0
-[1.0.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/tag/v1.0.0
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.0...HEAD
+[2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.5...v2.0
+[1.5]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4...v1.5
+[1.4]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3...v1.4
+[1.3]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.2...v1.3
+[1.2]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.1...v1.2
+[1.1]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.0...v1.1
+[1.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/releases/tag/v1.0

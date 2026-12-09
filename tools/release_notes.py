@@ -2,10 +2,10 @@
 Keeps the version number, the changelog and release tags in step.
 
     python tools/release_notes.py --check                 version.py has a dated CHANGELOG section
-    python tools/release_notes.py v1.2.0 -o notes.md      that release's notes (the tag must match version.py)
+    python tools/release_notes.py v1.2 -o notes.md        that release's notes (the tag must match version.py)
 
-CHANGELOG.md follows https://keepachangelog.com: one "## [x.y.z] - YYYY-MM-DD" section per
-release, newest first, below an optional "## [Unreleased]" section.
+CHANGELOG.md follows https://keepachangelog.com: one "## [x.y] - YYYY-MM-DD" section per
+release, newest first, below an optional "## [Unreleased]" section. Versions are MAJOR.MINOR.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from typing import List, Optional, Tuple
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
 
-SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+VERSION = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)$")      # MAJOR.MINOR
 HEADING = re.compile(r"^## \[(?P<version>[^\]]+)\](?: - (?P<date>\S+))?\s*$")
 LINK_DEF = re.compile(r"^\[[^\]]+\]: \S+\s*$")
 
@@ -56,23 +56,23 @@ def parse_changelog(text: str) -> List[Section]:
     return sections
 
 
-def version_key(version: str) -> Tuple[int, int, int]:
-    m = SEMVER.match(version)
+def version_key(version: str) -> Tuple[int, int]:
+    m = VERSION.match(version)
     if not m:
-        raise ValueError(f"not a MAJOR.MINOR.PATCH version: {version!r}")
-    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+        raise ValueError(f"not a MAJOR.MINOR version: {version!r}")
+    return int(m.group(1)), int(m.group(2))
 
 
 def problems(version: str, sections: List[Section]) -> List[str]:
     """Everything wrong with `version` against the parsed changelog (empty when all is well)."""
     out: List[str] = []
-    if not SEMVER.match(version):
-        out.append(f"version.py: {version!r} is not MAJOR.MINOR.PATCH")
+    if not VERSION.match(version):
+        out.append(f"version.py: {version!r} is not MAJOR.MINOR")
         return out
     released = [s for s in sections if s[0] != "Unreleased"]
     for v, date, body in released:
-        if not SEMVER.match(v):
-            out.append(f"CHANGELOG.md: [{v}] is not MAJOR.MINOR.PATCH")
+        if not VERSION.match(v):
+            out.append(f"CHANGELOG.md: [{v}] is not MAJOR.MINOR")
             continue
         try:
             datetime.date.fromisoformat(date or "")
@@ -80,7 +80,7 @@ def problems(version: str, sections: List[Section]) -> List[str]:
             out.append(f"CHANGELOG.md: [{v}] needs a date like '## [{v}] - 2026-01-31'")
         if not body:
             out.append(f"CHANGELOG.md: [{v}] has no notes")
-    keys = [version_key(v) for v, _, _ in released if SEMVER.match(v)]
+    keys = [version_key(v) for v, _, _ in released if VERSION.match(v)]
     if keys != sorted(keys, reverse=True) or len(set(keys)) != len(keys):
         out.append("CHANGELOG.md: releases must be listed newest first, each once")
     if not any(v == version for v, _, _ in released):
@@ -99,7 +99,7 @@ def notes_for(version: str, sections: List[Section]) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Check the version/changelog, or print a release's notes.")
-    parser.add_argument("tag", nargs="?", help="release tag, e.g. v1.2.0")
+    parser.add_argument("tag", nargs="?", help="release tag, e.g. v1.2")
     parser.add_argument("--check", action="store_true", help="only check version.py against CHANGELOG.md")
     parser.add_argument("-o", "--output", help="write the notes to this file (UTF-8) instead of stdout")
     args = parser.parse_args(argv)

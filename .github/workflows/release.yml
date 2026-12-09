@@ -1,6 +1,6 @@
 name: Release
 
-# Push a tag like v1.2.0 (matching saga_pro/version.py and a CHANGELOG.md section) to publish a release.
+# Push a tag like v1.2 (matching saga_pro/version.py and a CHANGELOG.md section) to publish a release.
 on:
   push:
     tags: ["v*"]
