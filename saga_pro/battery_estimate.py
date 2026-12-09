@@ -264,8 +264,8 @@ class BatteryHistory:
             return [list(e) for e in self._entries]
 
     def level_series(self, now: Optional[float] = None, days: int = 14,
-                     per_day: int = 4) -> List[Tuple[float, Optional[int], bool]]:
-        """The level over the last `days`, in `per_day` slots a day, oldest first:
+                     per_day: float = 4) -> List[Tuple[float, Optional[int], bool]]:
+        """The level over the last `days`, in `per_day` slots a day (1/7: a slot a week), oldest first:
         (slot start, level at the end of the slot or None before the history starts,
         charging during the slot). Levels are only written down when they change, so a
         slot without readings keeps the level before it."""
@@ -280,7 +280,7 @@ class BatteryHistory:
         while i < len(entries) and entries[i][0] < start:
             level, kind = entries[i][1], entries[i][2]
             i += 1
-        for k in range(days * per_day):
+        for k in range(max(1, int(round(days * per_day)))):
             t0 = start + k * step
             t1 = t0 + step
             charging = kind == CHARGING
@@ -305,7 +305,7 @@ class BatteryHistory:
                 return e[0]
         return None
 
-    def charges(self, limit: int = 5) -> List[Charge]:
+    def charges(self, limit: Optional[int] = 5) -> List[Charge]:
         """The last `limit` charges, newest first."""
         entries = self.entries()
         sessions: List[Tuple[int, int]] = []      # [first, last] entry index of each charge
@@ -347,30 +347,79 @@ class BatteryHistory:
             runs.append(cur)
         return runs
 
-    def _discharge_seconds_per_pct(self, entries: List[list], now: float,
-                                   profile: Optional[str] = None) -> Optional[float]:
-        """Seconds per percent while discharging. Between each two percentages seen appearing:
-        the clock time (asleep and app closed included) and the drop, weighted by how recent it
-        is and whether the settings then (stored with the later one) were the ones of now."""
-        drop = span = 0.0              # all of it, unweighted: is there enough data at all?
-        w_drop = w_span = 0.0
-        for run in self._runs(entries, DISCHARGING):
+    @classmethod
+    def _drain_steps(cls, entries: List[list]) -> List[Tuple[float, float, int, Optional[str]]]:
+        """(from, to, percent dropped, settings then) between each two percentages seen
+        appearing while discharging: the clock time between them, asleep and app closed
+        included. The settings are the ones stored with the later reading (None: unknown)."""
+        out = []
+        for run in cls._runs(entries, DISCHARGING):
             seen = [e for e in run if e[3]]
             for a, b in zip(seen, seen[1:]):
-                dt, dl = b[0] - a[0], a[1] - b[1]
-                if dt <= 0:
-                    continue
-                drop += dl
-                span += dt
-                then = b[4] if len(b) > 4 else None
-                like = 1.0 if (then is not None and then == profile) else (
-                    WEIGHT_UNKNOWN if then is None or profile is None else WEIGHT_OTHER)
-                w = like * 0.5 ** (max(0.0, now - (a[0] + b[0]) / 2) / HALF_LIFE_S)
-                w_drop += w * dl
-                w_span += w * dt
+                if b[0] > a[0] and a[1] > b[1]:
+                    out.append((a[0], b[0], a[1] - b[1], b[4] if len(b) > 4 else None))
+        return out
+
+    def _discharge_seconds_per_pct(self, entries: List[list], now: float,
+                                   profile: Optional[str] = None) -> Optional[float]:
+        """Seconds per percent while discharging, each step weighted by how recent it is and
+        whether the settings then were the ones of now."""
+        drop = span = 0.0              # all of it, unweighted: is there enough data at all?
+        w_drop = w_span = 0.0
+        for t0, t1, dl, then in self._drain_steps(entries):
+            drop += dl
+            span += t1 - t0
+            like = 1.0 if (then is not None and then == profile) else (
+                WEIGHT_UNKNOWN if then is None or profile is None else WEIGHT_OTHER)
+            w = like * 0.5 ** (max(0.0, now - (t0 + t1) / 2) / HALF_LIFE_S)
+            w_drop += w * dl
+            w_span += w * (t1 - t0)
         if drop < MIN_DROP_PCT or span < MIN_SPAN_S or w_drop <= 0:
             return None
         return w_span / w_drop
+
+    # ---- statistics, for the Battery page ----------------------------------------------
+
+    def drain_by_profile(self, now: Optional[float] = None) -> Dict[str, float]:
+        """Percent used per day with each of the settings seen (only time recorded with that
+        setting, recent days counting more), for those with enough data: {"off/std": 9.1, ...}."""
+        now = time.time() if now is None else now
+        sums: Dict[str, List[float]] = {}          # profile -> [drop, span, weighted drop, weighted span]
+        for t0, t1, dl, then in self._drain_steps(self.entries()):
+            if then is None:
+                continue
+            acc = sums.setdefault(then, [0.0, 0.0, 0.0, 0.0])
+            w = 0.5 ** (max(0.0, now - (t0 + t1) / 2) / HALF_LIFE_S)
+            acc[0] += dl
+            acc[1] += t1 - t0
+            acc[2] += w * dl
+            acc[3] += w * (t1 - t0)
+        return {p: 86400.0 * a[2] / a[3] for p, a in sums.items()
+                if a[0] >= MIN_DROP_PCT and a[1] >= MIN_SPAN_S and a[3] > 0}
+
+    def drain_by_month(self, now: Optional[float] = None, profile: Optional[str] = None,
+                       months: int = 12) -> List[Tuple[float, Optional[float]]]:
+        """Percent used per day in each 30-day block, oldest first: (block start, %/day or None
+        without enough data). With `profile`, only time with those settings: the same use month
+        after month, so a rising drain means the battery is wearing."""
+        now = time.time() if now is None else now
+        block = 30 * 86400.0
+        start = now - months * block
+        acc = [[0.0, 0.0] for _ in range(months)]
+        for t0, t1, dl, then in self._drain_steps(self.entries()):
+            if profile is not None and then != profile:
+                continue
+            k = int(((t0 + t1) / 2 - start) // block)
+            if 0 <= k < months:
+                acc[k][0] += dl
+                acc[k][1] += t1 - t0
+        return [(start + k * block, 86400.0 * d / sp if d >= MIN_DROP_PCT and sp >= MIN_SPAN_S else None)
+                for k, (d, sp) in enumerate(acc)]
+
+    def charge_cycles(self) -> float:
+        """Full charge cycles so far: all the percent charged added up, over 100 (two charges
+        from 50 % to 100 % make one cycle). Lithium batteries are rated in cycles."""
+        return sum(max(0, c.to_level - c.from_level) for c in self.charges(limit=None)) / 100.0
 
     @staticmethod
     def _charge_steps(run: List[list]) -> List[tuple]:

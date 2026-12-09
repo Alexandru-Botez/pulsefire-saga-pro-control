@@ -106,6 +106,9 @@ class BatteryEstimateTests(unittest.TestCase):
         est = hist.estimate(80, D, now=T0 + 10 * H)
         self.assertEqual(est.source, "use")
         self.assertAlmostEqual(est.seconds / 80, 1 * H, delta=60)
+        # never put down to the lights on or off: no bars, no monthly drain for a setting
+        self.assertEqual(hist.drain_by_profile(now=T0 + 10 * H), {})
+        self.assertTrue(all(v is None for _t, v in hist.drain_by_month(T0 + 10 * H, "off/std", 1)))
 
     def test_a_year_is_kept(self):
         self.hist.record(90, D, T0)
@@ -113,6 +116,39 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual(len(B.BatteryHistory(self.path).entries()), 2)
         self.hist.record(88, D, T0 + 400 * 86400)       # over a year: the first one goes
         self.assertEqual([e[1] for e in B.BatteryHistory(self.path).entries()], [89, 88])
+
+    def test_drain_for_each_setting(self):
+        self.hist.profile = B.usage_profile(False, 0, 1000)
+        self.feed.run(100, 80, 3 * H, D)                # lights off: 8 % a day
+        self.hist.profile = B.usage_profile(True, 100, 1000)
+        self.feed.run(80, 60, 1 * H, D)                 # lights on: 24 % a day
+        by = self.hist.drain_by_profile(now=self.feed.t)
+        self.assertAlmostEqual(by["off/std"], 8, delta=0.5)
+        self.assertAlmostEqual(by["bright/std"], 24, delta=1.5)
+        self.hist.profile = B.usage_profile(True, 30, 1000)
+        self.feed.run(60, 59, 1 * H, D)                 # too little with the lights dim yet
+        self.assertNotIn("dim/std", self.hist.drain_by_profile(now=self.feed.t))
+
+    def test_drain_month_by_month(self):
+        self.feed.run(100, 90, 2 * H, D)                # two months ago: 12 % a day
+        self.hist.record(90, C, self.feed.t)
+        self.feed.wait(60 * 86400)
+        self.feed.run(90, 80, 1 * H, D)                 # now: 24 % a day
+        months = self.hist.drain_by_month(now=self.feed.t, months=3)
+        self.assertEqual(len(months), 3)
+        self.assertAlmostEqual(months[0][1], 12, delta=0.5)
+        self.assertIsNone(months[1][1])                 # nothing that month
+        self.assertAlmostEqual(months[2][1], 24, delta=1)
+
+    def test_charge_cycles_add_up_the_percent_charged(self):
+        self.assertEqual(self.hist.charge_cycles(), 0)
+        for low in (50, 40):                            # 50 % and then 60 % charged: 1.1 cycles
+            self.feed.run(100, low, 1 * H, D)
+            self.feed.run(low, 100, 60, C)
+        self.assertAlmostEqual(self.hist.charge_cycles(), 1.1, places=2)
+
+    def test_level_series_a_bar_a_week(self):
+        self.assertEqual(len(self.hist.level_series(T0, days=364, per_day=1 / 7)), 52)
 
     def test_settings_classes(self):
         self.assertEqual(B.usage_profile(False, 100, 1000), "off/std")

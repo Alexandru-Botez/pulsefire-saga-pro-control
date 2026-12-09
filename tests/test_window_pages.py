@@ -311,6 +311,52 @@ class WindowPagesTests(unittest.TestCase):
         page.range_seg._select(0)                                    # 7 days
         self.assertEqual(page.chart_title.cget("text"), "Level · last 7 days")
 
+    def test_battery_page_bars_forecast_and_health(self):
+        app = self.start(FakeMouse())
+        now = time.time()
+        hist = app.battery_history
+        h = 3600
+        with hist._lock:      # 4 days ago: lights on, 1 % an hour; since then off, 1 % every 3 h
+            hist._entries = [[now - 4 * 86400 + k * h, 100 - k, "d", 1, "bright/std"] for k in range(20)]
+            t = now - 4 * 86400 + 20 * h
+            hist._entries += [[t + k * 3 * h, 80 - k, "d", 1, "off/std"] for k in range(1, 20)]
+        hist.profile = "off/std"
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        show = test_ui.AppTests.show_battery
+        show(self, app, 61, ChargeStatus.NOT_CHARGING)
+        page.refresh()                                               # the window is not shown here
+        bars = {key: (rate, now_) for key, rate, now_ in page.drain_bars}
+        self.assertAlmostEqual(bars["off"][0], 8, delta=0.5)        # 1 % every 3 h
+        self.assertAlmostEqual(bars["bright"][0], 24, delta=1.5)    # 1 % an hour
+        self.assertEqual((bars["dim"], bars["off"][1], bars["bright"][1]), ((None, False), True, False))
+        self.assertEqual(page.drain_tile.texts[2], "Lights off")
+        self.assertIn("Lights on: 24 %/day", page._drain_tip())
+        # ~7.6 days to empty, past the 30 % of 14 days ahead: the line leaves the chart
+        kind, reached, label = page.chart.forecast
+        self.assertEqual((kind, reached), ("left", False))
+        self.assertTrue(label.startswith("Empty ") and label.endswith("→"), label)
+        page.range_seg._select(2)                                    # 30 days: 9 days ahead, it gets there
+        self.assertEqual(page.chart.forecast[:2], ("left", True))
+        show(self, app, 61, ChargeStatus.CHARGING)                   # no charge speed known yet
+        page.refresh()
+        self.assertIsNone(page.chart.forecast)
+        # Health: the card's other tab
+        self.assertEqual(page.tab, "charges")
+        page.show_tab("health")
+        self.assertEqual(page.health_texts, {"cycles": "0.0", "lasts": "--", "trend": "learning"})
+        texts = [page.table.itemcget(i, "text") for i in page.table.find_all() if page.table.type(i) == "text"]
+        self.assertIn("Charge cycles", texts)
+        page.show_tab("charges")
+        self.assertEqual(page.charge_rows, [])
+
+    def test_battery_page_rated_estimate_has_no_forecast(self):
+        app = self.start(FakeMouse())                                # no history: HyperX's rating
+        app.select_page(A.PAGE_BATTERY)
+        self.assertEqual(app.battery_page.left_tile.texts[2], "Rated · continuous use")
+        self.assertIsNone(app.battery_page.chart.forecast)
+        self.assertEqual(app.battery_page.drain_bars, [])
+
     def test_settings_page_shows_the_filter_count(self):
         app = self.start(FakeMouse())
         app.show_window(refresh=False)

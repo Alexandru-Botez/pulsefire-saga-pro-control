@@ -6,6 +6,11 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Battery page, drain for each lights setting**: the Average drain tile has three small bars, lights off, dim and on, with the setting you have now in color and the others gray behind it; the tooltip gives the numbers and how long a charge lasts with each. They fill in as you use each setting.
+- **Battery page, forecast**: the level chart goes on past "now" as a dashed line to empty (or to full while charging), at the speed of the estimate, with the day or time under it ("Empty Fri 12", "Full 14:30"; an arrow when it is further away than the chart shows).
+- **Battery page, Health**: the card with the last charges has a second tab with the charge cycles so far, how long a charge lasts on average, and the drain month by month with the settings you have now: rising with the same use means the battery holds less. It needs about two months of data with the same settings.
+
 ### Changed
 - **Battery time left follows your lights**: each battery reading is now stored with the lights (off, dim, on) and polling rate of that moment, and the time left and the average drain count the time spent with the settings you have now 20 times more than the rest, and recent days more than old ones (a week-old day half as much). Switching the lights off (or on) now shows in the estimate within a percent or two instead of up to two weeks later. History recorded before this counts as unknown settings. The Battery page says which settings the drain is for.
 - **Battery history is kept for a year** instead of 60 days (one line per percent: a few hundred KB at most), so the estimate for settings you use rarely has data to go on.
