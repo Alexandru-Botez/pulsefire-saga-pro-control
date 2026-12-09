@@ -595,6 +595,50 @@ class TrayPanelTests(unittest.TestCase):
         self.assertEqual(panel.lights_hint.cget("text"), "Off")
         panel.hide()
 
+    def test_status_line_says_how_a_change_went(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        self.assertEqual(panel.note, (TP.REST_TEXT, "rest"))
+        self.assertIn("lights", TP.REST_TEXT)                       # the lights switch saves to the mouse too
+        panel._pick_polling(500)
+        self.assertEqual(panel.note, ("Saving...", "busy"))
+        self.wait_idle(app)
+        self.assertEqual(panel.note, ("Saved to the mouse", "ok"))
+        app._set_status("Synced · 800 DPI · 500 Hz", kind="ok")     # not a result of a change made here
+        self.assertEqual(panel.note, ("Saved to the mouse", "ok"))
+        panel._begin()
+        app._set_status("Write failed: the mouse is asleep · move it to wake it, then try again", kind="error")
+        self.assertEqual(panel.note, ("The mouse is asleep · move it to wake it", "error"))
+        with mock.patch.object(TP, "ERROR_MS", 30):
+            panel._begin()
+            app._set_status("Lighting failed: no answer", kind="error")
+            pump(app.root, 0.3)
+        self.assertEqual(panel.note, (TP.REST_TEXT, "rest"))        # back after a moment
+        panel.hide()
+
+    def test_controls_are_off_while_the_mouse_cannot_be_reached(self):
+        app = self.start(FakeMouse())
+        panel = self.open_panel(app)
+        self.assertTrue(all(c.usable for c in panel.stages) and panel.poll_seg.enabled and panel.lights_toggle.enabled)
+        with app.state_lock:
+            app.asleep = True
+        panel.refresh()
+        self.assertFalse(any(c.usable for c in panel.stages) or panel.poll_seg.enabled
+                         or panel.lights_toggle.enabled)
+        with mock.patch.object(app, "quick_set_polling") as polling, mock.patch.object(app, "set_lights") as lights:
+            panel.poll_seg._step(1)                                  # keys and clicks do nothing
+            panel.poll_seg._on_click(types.SimpleNamespace(x=5, y=5))
+            panel.lights_toggle._on_click()
+        polling.assert_not_called()
+        lights.assert_not_called()
+        self.assertEqual(panel.poll_var.get(), 1000)
+        self.assertTrue(app.light_cfg.enabled)
+        with app.state_lock:
+            app.asleep = False
+        panel.refresh()
+        self.assertTrue(all(c.usable for c in panel.stages) and panel.poll_seg.enabled)
+        panel.hide()
+
     def test_closes_on_escape_and_a_click_on_the_icon_does_not_reopen_it(self):
         app = self.start(FakeMouse())
         panel = self.open_panel(app)

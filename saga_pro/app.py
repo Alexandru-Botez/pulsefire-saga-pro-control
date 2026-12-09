@@ -1009,6 +1009,9 @@ class SagaProApp:
         self._status = (msg, kind)
         self.status_icon.configure(text=self.ui.icon(icon) if icon else "", fg=color)
         self.status_text.configure(text=msg, fg=theme.DANGER if kind == "error" else theme.MUTED)
+        panel = getattr(self, "tray_panel", None)
+        if panel is not None:
+            panel.report(msg, kind)                 # a change made in the tray panel: its result there
 
     # ---- device polling -------------------------------------------------------------
 

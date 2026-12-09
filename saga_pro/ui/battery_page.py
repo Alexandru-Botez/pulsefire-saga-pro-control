@@ -430,7 +430,7 @@ class LevelChart(tk.Canvas):
         ui, px = self.ui, self.ui.px
         x0, x1, h = self._x0, self._x1, self._plot_h
         row1, row2 = h + px(11), h + px(26)
-        future_fg = rgb_to_hex(mix(theme.SURFACE, theme.MUTED, 0.55))
+        future_fg = theme.TEXT_OFF          # days to come: dimmer than the past, still readable
         tick = theme.DIM
         font = ui.font("label")
         self.axis_texts, self.axis_rows = [], []

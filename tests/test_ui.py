@@ -239,6 +239,38 @@ class LightingPageTests(unittest.TestCase):
         self.assertIsNone(pl._confirm)
         self.assertEqual(self.ctl.status[-1], ("Keep at least one preset.", "error"))
 
+    def test_effects_and_presets_from_the_keyboard(self):
+        tiles, pl = self.page.tiles, self.page.preset_list
+        self.assertEqual(str(tiles.cget("takefocus")), "1")
+        self.assertEqual(str(pl.cget("takefocus")), "1")
+        self.page._on_effect("solid")
+        tiles._step(0, 1)                                            # Right
+        self.assertEqual(self.cfg.active.effect, "breathing")
+        tiles._step(1, 0)                                            # Down: the row under it
+        self.assertEqual(self.cfg.active.effect, "confetti")
+        tiles._step(0, -1)
+        tiles._step(0, -1)                                           # Left past the row's start: the row above
+        self.assertEqual(self.cfg.active.effect, "wave")
+        tiles._step(-1, 0)
+        tiles._step(-1, 0)                                           # Up from the top row: stays
+        self.assertEqual(self.cfg.active.effect, "wave")
+        first = self.cfg.presets[0].id
+        self.page.select_preset(first)
+        pl._step(1)                                                  # Down
+        self.assertEqual(self.cfg.active_id, self.cfg.presets[1].id)
+        pl._step(-1)
+        pl._step(-1)                                                 # Up from the first: stays
+        self.assertEqual(self.cfg.active_id, first)
+        n = len(self.cfg.presets)
+        pl._on_return()                                              # Enter without "Delete?": nothing
+        self.assertEqual(len(self.cfg.presets), n)
+        for seq in ("<Up>", "<Down>", "<F2>", "<Delete>", "<Return>", "<Escape>"):
+            self.assertTrue(pl.bind(seq), seq)
+        pl.ask_delete(first)                                         # Delete key...
+        pl._on_return()                                              # ...then Enter
+        self.assertEqual(len(self.cfg.presets), n - 1)
+        self.assertNotIn(first, [p.id for p in self.cfg.presets])
+
     def test_speed_and_brightness_sliders(self):
         self.select("Sunset wave")
         for slider in (self.page.speed_slider, self.page.bri_slider):
@@ -407,6 +439,52 @@ class LightingPageTests(unittest.TestCase):
         empty = Tooltip(btn, self.ui, lambda: "")
         empty.show()
         self.assertIsNone(empty._tip)
+
+    def test_switches_and_choices_for_keyboard_and_when_off(self):
+        from saga_pro.ui.widgets import Segmented, Toggle
+        var = tk.BooleanVar(master=self.root, value=False)
+        calls = []
+        tog = Toggle(self.root, self.ui, var, lambda: calls.append(var.get()))
+        tog.pack()
+        for seq in ("<KeyPress-space>", "<Return>"):
+            self.assertTrue(tog.bind(seq), seq)                      # Enter as well as Space
+        tog._on_click()
+        self.assertEqual(calls, [True])
+        tog.set_enabled(False)
+        tog._on_click()
+        self.assertEqual(calls, [True])                              # off: ignored
+        self.assertEqual((str(tog.cget("takefocus")), tog.cget("cursor")), ("0", "arrow"))
+        rate = tk.IntVar(master=self.root, value=1)
+        seg = Segmented(self.root, self.ui, [(1, "A"), (2, "B")], rate, lambda v: calls.append(v), width=120)
+        seg.pack()
+        seg.set_enabled(False)
+        seg._step(1)
+        self.assertEqual(rate.get(), 1)
+        seg.set_enabled(True)
+        seg._step(1)
+        self.assertEqual((rate.get(), calls[-1]), (2, 2))
+        pump(self.root)
+
+    def test_readable_text_and_one_focus_ring(self):
+        def lum(h):
+            c = [int(h[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            c = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in c]
+            return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+
+        def ratio(fg, bg):
+            return (lum(fg) + 0.05) / (lum(bg) + 0.05)
+
+        for fg in (theme.MUTED, theme.TEXT_OFF):                     # text that has to be read (WCAG AA)
+            for bg in (theme.BG, theme.SURFACE):
+                self.assertGreaterEqual(ratio(fg, bg), 4.5, (fg, bg))
+        import inspect
+        from saga_pro.ui import battery_page, color_picker as cp, dpi_scale, widgets
+        self.assertNotIn("theme.DISABLED, self.PANEL", inspect.getsource(cp))     # "Esc to undo"
+        self.assertNotIn("theme.DIM", inspect.getsource(dpi_scale))               # DPI axis numbers
+        self.assertIn("future_fg = theme.TEXT_OFF", inspect.getsource(battery_page))
+        src = inspect.getsource(widgets)
+        self.assertNotIn("theme.ACCENT if self._focus", src)        # the slider and number field rings
+        self.assertIn("theme.FOCUS, bw)", src)                       # ...and the segmented one
 
     def test_save_button_has_the_chip_icon(self):
         btn = self.page.save_btn

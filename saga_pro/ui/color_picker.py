@@ -171,7 +171,7 @@ class ColorPopover:
         hdr = tk.Frame(body, bg=self.PANEL)
         hdr.pack(fill="x", pady=(0, px(8)))
         make_label(hdr, ui, title, "label", theme.MUTED, self.PANEL).pack(side="left")
-        make_label(hdr, ui, "Esc to undo", "tiny", theme.DISABLED, self.PANEL).pack(side="right")
+        make_label(hdr, ui, "Esc to undo", "tiny", theme.MUTED, self.PANEL).pack(side="right")
 
         # shade square: hue fill + white (saturation) and black (brightness) overlays
         sv = self.sv = tk.Canvas(body, width=self.w, height=self.sv_h, bg=self.PANEL, highlightthickness=0, bd=0,

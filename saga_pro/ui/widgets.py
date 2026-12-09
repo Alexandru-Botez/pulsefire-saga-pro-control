@@ -440,7 +440,7 @@ class Button(tk.Canvas):
             fg, border = v["fg"], v["border"]
         bw = max(1, self.ui.px(1)) if (border or self._focus) else 0
         if self._focus:
-            border = theme.TEXT_2
+            border = theme.FOCUS
         img = self.ui.rrect(self._cw, self._ch, self._r, fill, None, border, bw)
         self.itemconfigure(self._img, image=img)
         self.itemconfigure(self._txt, fill=fg)
@@ -814,7 +814,7 @@ class Segmented(tk.Canvas):
         bw = max(1, ui.px(1))
         self._track_imgs = {
             False: ui.rrect(self._cw, self._ch, ui.px(6), bg, None, theme.BORDER_STRONG, bw),
-            True: ui.rrect(self._cw, self._ch, ui.px(6), bg, None, theme.DISABLED, bw),
+            True: ui.rrect(self._cw, self._ch, ui.px(6), bg, None, theme.FOCUS, bw),     # keyboard focus
         }
         self._track = self.create_image(0, 0, anchor="nw", image=self._track_imgs[False])
         self._hover = self.create_image(-1000, self._pad, anchor="nw",
@@ -831,6 +831,7 @@ class Segmented(tk.Canvas):
                                                 font=ui.font(font), fill=theme.MUTED))
         self._hover_idx: Optional[int] = None
         self._anim: Optional[motion.Tween] = None
+        self._enabled = True
         self.bind("<Motion>", self._on_motion)
         self.bind("<Leave>", self._on_leave)
         self.bind("<Button-1>", self._on_click)
@@ -857,7 +858,23 @@ class Segmented(tk.Canvas):
                 return i
         return 0
 
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Disabled: dimmed, the selection without its red line, clicks and keys ignored."""
+        if enabled == self._enabled:
+            return
+        self._enabled = enabled
+        self._hover_idx = None
+        self.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
+        self.itemconfigure(self._bar, state="normal" if enabled else "hidden")
+        self._paint_texts()
+
     def _on_motion(self, e: tk.Event) -> None:
+        if not self._enabled:
+            return
         idx = self._index_at(e.x)
         if idx != self._hover_idx:
             self._hover_idx = idx
@@ -868,12 +885,16 @@ class Segmented(tk.Canvas):
         self._paint_texts()
 
     def _on_click(self, e: tk.Event) -> None:
+        if not self._enabled:
+            return
         self.focus_set()
         idx = self._index_at(e.x)
         if idx is not None:
             self._select(idx)
 
     def _step(self, delta: int) -> str:
+        if not self._enabled:
+            return "break"
         idx = max(0, min(len(self._opts) - 1, self._selected_index() + delta))
         self._select(idx)
         return "break"
@@ -888,7 +909,10 @@ class Segmented(tk.Canvas):
     def _paint_texts(self) -> None:
         sel = self._selected_index()
         for i, t in enumerate(self._texts):
-            color = WHITE if i == sel else (theme.TEXT if i == self._hover_idx else theme.MUTED)
+            if not self._enabled:
+                color = theme.TEXT_OFF if i == sel else theme.DISABLED
+            else:
+                color = WHITE if i == sel else (theme.TEXT if i == self._hover_idx else theme.MUTED)
             self.itemconfigure(t, fill=color)
         if self._hover_idx is not None and self._hover_idx != sel:
             self.coords(self._hover, self._x(self._hover_idx), self._pad)
@@ -919,6 +943,8 @@ class Segmented(tk.Canvas):
 class Toggle(tk.Canvas):
     """Switch bound to a BooleanVar (redraws itself when the variable changes)."""
 
+    SLIDE_MS = 90
+
     def __init__(self, parent: tk.Misc, ui: Ui, variable: tk.BooleanVar, command: Optional[Callable[[], None]],
                  width: int = 30, height: int = 16, bg: str = theme.SURFACE) -> None:
         self.ui = ui
@@ -930,10 +956,13 @@ class Toggle(tk.Canvas):
         self._img = self.create_image(0, 0, anchor="nw")
         self._pos = 1.0 if variable.get() else 0.0
         self._focus = False
-        self._anim: Optional[str] = None
+        self._enabled = True
+        self._anim: Optional[motion.Tween] = None
         self._idle: Optional[str] = None
         self.bind("<Button-1>", self._on_click)
         self.bind("<KeyPress-space>", self._on_click)
+        self.bind("<Return>", self._on_click)
+        self.bind("<KP_Enter>", self._on_click)
         self.bind("<FocusIn>", lambda e: self._set_focus(True))
         self.bind("<FocusOut>", lambda e: self._set_focus(False))
         self._trace = variable.trace_add("write", lambda *_: self._queue_animation())
@@ -951,8 +980,19 @@ class Toggle(tk.Canvas):
             pass
         # A pending callback would otherwise fire on the destroyed widget.
         cancel_after(self, self._idle)
-        cancel_after(self, self._anim)
+        motion.stop(self._anim, finish=False)
         self._idle = self._anim = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def set_enabled(self, enabled: bool) -> None:
+        """Disabled: dimmed, clicks and keys ignored (the variable can still change it)."""
+        if enabled != self._enabled:
+            self._enabled = enabled
+            self.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
+            self._paint()
 
     def _set_focus(self, focus: bool) -> None:
         self._focus = focus
@@ -962,23 +1002,27 @@ class Toggle(tk.Canvas):
         w, h = self._cw, self._ch
         img = Image(w, h)
         r = h / 2.0
+        on = theme.ACCENT if self._enabled else mix(theme.TRACK, theme.ACCENT, 0.35)
         if self._focus:
-            img.fill(sd_round_rect(0, 0, w, h, r), theme.TEXT_2)
-            img.fill(sd_round_rect(1, 1, w - 1, h - 1, r - 1), mix(theme.TRACK, theme.ACCENT, t))
+            img.fill(sd_round_rect(0, 0, w, h, r), theme.FOCUS)
+            img.fill(sd_round_rect(1, 1, w - 1, h - 1, r - 1), mix(theme.TRACK, on, t))
         else:
-            img.fill(sd_round_rect(0, 0, w, h, r), mix(theme.TRACK, theme.ACCENT, t))
+            img.fill(sd_round_rect(0, 0, w, h, r), mix(theme.TRACK, on, t))
         pad = max(2.0, h * 0.17)
         d = h - 2 * pad
         x = pad + (w - 2 * pad - d) * t
-        img.fill(sd_circle(x + d / 2, h / 2.0, d / 2.0), mix(theme.MUTED, WHITE, t))
+        knob = mix(theme.MUTED, WHITE, t) if self._enabled else theme.DISABLED
+        img.fill(sd_circle(x + d / 2, h / 2.0, d / 2.0), knob)
         return img
 
     def _paint(self) -> None:
         t = round(self._pos, 2)
-        key = ("toggle", self._cw, self._ch, t, self._focus)
+        key = ("toggle", self._cw, self._ch, t, self._focus, self._enabled)
         self.itemconfigure(self._img, image=self.ui.gfx_image(key, lambda: self._frame(t)))
 
     def _on_click(self, _e=None) -> str:
+        if not self._enabled:
+            return "break"
         self.focus_set()
         self._var.set(not self._var.get())
         if self._command:
@@ -988,23 +1032,18 @@ class Toggle(tk.Canvas):
     def _animate_to_var(self) -> None:
         self._idle = None
         target = 1.0 if self._var.get() else 0.0
-        if self._anim:
-            self.after_cancel(self._anim)
-            self._anim = None
+        motion.stop(self._anim, finish=False)
+        self._anim = None
         start = self._pos
         if abs(target - start) < 0.01:
             return
-        steps = 5
 
-        def tick(i: int = 1) -> None:
-            self._pos = start + (target - start) * (i / steps)
+        def step(e: float) -> None:
+            self._pos = start + (target - start) * e
             self._paint()
-            if i < steps:
-                self._anim = self.after(16, tick, i + 1)
-            else:
-                self._anim = None
 
-        tick()
+        # (a Tween: on the shared frame clock, and instant when Windows animations are off)
+        self._anim = motion.Tween(self, self.SLIDE_MS, step)
 
     def set_bg(self, bg: str) -> None:
         self.configure(bg=bg)
@@ -1045,7 +1084,7 @@ class Led(tk.Canvas):
         self._paint()
 
     def _paint(self) -> None:
-        ring = theme.TEXT_2 if (self._hover or self._focus) else None
+        ring = theme.FOCUS if (self._hover or self._focus) else None
         self._photo_ref = led_image(self.ui, self._box, self._dot, self._color, self._glow, self._hollow, ring)
         self.itemconfigure(self._img, image=self._photo_ref)
 
@@ -1176,7 +1215,7 @@ class LogSlider(tk.Canvas):
     def _knob_image(self) -> tk.PhotoImage:
         d = self._knob_d
         fill = WHITE if self._enabled else theme.MUTED
-        ring = theme.ACCENT if self._focus else theme.BG
+        ring = theme.FOCUS if self._focus else theme.BG
         ring_w = 3 * self.ui.scale
 
         def build() -> Image:
@@ -1297,7 +1336,7 @@ class NumberField(tk.Canvas):
         self._paint()
 
     def _paint(self) -> None:
-        border = theme.ACCENT if self._focus else self._border
+        border = theme.FOCUS if self._focus else self._border
         img = self.ui.rrect(self._cw, self._ch, self.ui.px(4), theme.FIELD, None, border, max(1, self.ui.px(1)))
         self.itemconfigure(self._img, image=img)
         self.entry.configure(fg=self._fg)

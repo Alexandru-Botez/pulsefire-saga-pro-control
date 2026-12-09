@@ -211,7 +211,7 @@ class StageChip:
         bg = theme.SURFACE_2 if self.active else theme.SURFACE
         self._paint_bg()
         cv = self.canvas
-        cv.itemconfigure(self.label, fill=theme.TEXT if self.active else (theme.MUTED if enabled else theme.DISABLED))
+        cv.itemconfigure(self.label, fill=theme.TEXT if self.active else (theme.MUTED if enabled else theme.TEXT_OFF))
         cv.itemconfigure(self.tag, text="Active" if self.active else "")
         self.dot.set_bg(bg)
         self.dot.set(self.hex_color if enabled else theme.DISABLED, glow=(1.0 if self.active else 0.5) if enabled else 0,

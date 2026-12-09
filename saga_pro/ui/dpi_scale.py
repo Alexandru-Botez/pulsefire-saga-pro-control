@@ -77,7 +77,7 @@ class DpiScale(tk.Canvas):
         self._axis = []
         for d in AXIS:
             self._axis.append((d, self.create_text(self._x(d), px(AXIS_Y), text=axis_label(d),
-                                                   font=ui.font("label"), fill=theme.DIM)))
+                                                   font=ui.font("label"), fill=theme.MUTED)))
         # Per stage: line, LED, label. Created on the first set_stages.
         self._lines: List[int] = []
         self._leds: List[int] = []
@@ -211,7 +211,7 @@ class DpiScale(tk.Canvas):
             self._led_refs[i] = img
             self.itemconfigure(self._leds[i], image=img)
             self.coords(self._leds[i], x, px(LED_Y))
-            text = theme.TEXT if (active or lit) else (theme.TEXT_2 if enabled else theme.DISABLED)
+            text = theme.TEXT if (active or lit) else (theme.TEXT_2 if enabled else theme.TEXT_OFF)
             self.itemconfigure(self._labels[i], text=fmt(dpi), fill=text)
             self.coords(self._labels[i], x, px(LABEL_Y[rows[i]]))
             for item in (self._lines[i], self._leds[i], self._labels[i]):
@@ -254,7 +254,7 @@ class DpiScale(tk.Canvas):
                 self.itemconfigure(item, fill=color)
         active_dpi = self._stages[self._active][0]
         for d, item in self._axis:
-            self.itemconfigure(item, fill=theme.TEXT if d == active_dpi else theme.DIM)
+            self.itemconfigure(item, fill=theme.TEXT if d == active_dpi else theme.MUTED)
 
     # ---- pointer ------------------------------------------------------------------------
 

@@ -1,7 +1,8 @@
 """
 Quick panel that opens over the tray icon on a click: battery, DPI stage, polling rate and the
-everyday switches, without opening the window. Stage and polling changes are written to the
-mouse and saved in its memory at once (like the tray menu); the window is one click away.
+everyday switches, without opening the window. Stage, polling and lights changes are written to
+the mouse and saved in its memory at once (like the tray menu); the line at the bottom says how
+that went. The window is one click away.
 
 It closes when it loses the focus, on Esc, or on another click of the tray icon.
 """
@@ -30,6 +31,9 @@ INNER = WIDTH - 2 * PAD
 STAGE_GAP = 6
 REOPEN_GUARD_S = 0.4      # the click on the tray icon that closed the panel must not reopen it
 FOCUS_CHECK_MS = 60
+REST_TEXT = "DPI, polling and lights are saved to the mouse"
+WAIT_S = 20.0             # a write's result is shown in the panel if it comes within this
+SAVED_MS, ERROR_MS = 2500, 6000     # how long the result stays before the line is back to REST_TEXT
 
 
 def _rate_label(rate: int) -> str:
@@ -52,16 +56,24 @@ class PanelStage(tk.Canvas):
         self._refs: List[tk.PhotoImage] = []
         self._state = (0, theme.MUTED, False, False)
         self._hover = False
+        self.usable = True                  # False while the mouse can't be reached: clicks do nothing
         for seq in ("<Button-1>", "<KeyPress-space>", "<Return>"):
-            self.bind(seq, lambda e: command(self.stage_index))
+            self.bind(seq, lambda e: command(self.stage_index) if self.usable else None)
         self.bind("<Enter>", lambda e: self._set_hover(True))
         self.bind("<Leave>", lambda e: self._set_hover(False))
         self.bind("<FocusIn>", lambda e: self._set_hover(True))
         self.bind("<FocusOut>", lambda e: self._set_hover(False))
 
     def _set_hover(self, hover: bool) -> None:
-        self._hover = hover
+        self._hover = hover and self.usable
         self._paint()
+
+    def set_usable(self, usable: bool) -> None:
+        if usable != self.usable:
+            self.usable = usable
+            self._hover = self._hover and usable
+            self.configure(cursor="hand2" if usable else "arrow", takefocus=1 if usable else 0)
+            self._paint()
 
     def set(self, dpi: int, color: str, enabled: bool, active: bool) -> None:
         self._state = (dpi, color, enabled, active)
@@ -86,17 +98,22 @@ class PanelStage(tk.Canvas):
         dpi, color, enabled, active = self._state
         bw = max(1, px(1))
         if active:
-            bg = ui.rrect(self._cw, self._ch, px(6), theme.SURFACE_2, theme.SURFACE, color, bw, volatile=True)
+            ring = color if self.usable else theme.BORDER_STRONG
+            bg = ui.rrect(self._cw, self._ch, px(6), theme.SURFACE_2, theme.SURFACE, ring, bw, volatile=True)
         else:
             bg = ui.rrect(self._cw, self._ch, px(6), theme.SURFACE, theme.SURFACE,
                           theme.BORDER_STRONG if self._hover else theme.BORDER, bw)
-        led = led_image(ui, 20, 8, color if enabled else theme.DISABLED,
-                        glow=(1.0 if active else 0.45) if enabled else 0.0, hollow=not enabled)
+        lit = enabled and self.usable
+        led = led_image(ui, 20, 8, color if lit else theme.DISABLED,
+                        glow=(1.0 if active else 0.45) if lit else 0.0, hollow=not enabled)
         self._refs = [bg, led]
         self.itemconfigure(self._bg, image=bg)
         self.itemconfigure(self._led, image=led)
-        self.itemconfigure(self._txt, text=str(dpi) if dpi else "--",
-                           fill="#FFFFFF" if active else (theme.TEXT_2 if enabled else theme.DISABLED))
+        if not self.usable:
+            fg = theme.TEXT_OFF
+        else:
+            fg = "#FFFFFF" if active else (theme.TEXT_2 if enabled else theme.TEXT_OFF)
+        self.itemconfigure(self._txt, text=str(dpi) if dpi else "--", fill=fg)
 
 
 class TrayPanel:
@@ -109,6 +126,9 @@ class TrayPanel:
         self.poll_var = tk.IntVar(master=app.root, value=1000)
         self.lights_var = tk.BooleanVar(master=app.root, value=app.light_cfg.enabled)
         self.stages: List[PanelStage] = []
+        self._waiting_since: Optional[float] = None     # a change made here, its result not back yet
+        self._note_job: Optional[str] = None
+        self.note = ("", "rest")            # what the bottom line says (tests): (text, rest/busy/ok/error)
 
     # ---- showing ----------------------------------------------------------------------
 
@@ -156,6 +176,7 @@ class TrayPanel:
     def destroy(self) -> None:
         if self.top is not None:
             cancel_after(self.top, self._focus_job)
+            cancel_after(self.top, self._note_job)
             try:
                 self.top.destroy()
             except tk.TclError:
@@ -251,9 +272,17 @@ class TrayPanel:
                                         app._on_click_filter_switch)
         self._switch(switches, "Show DPI on screen", app.dpi_overlay_var, app._on_dpi_overlay_switch)
         self.lights_hint = self._switch(switches, "Lights", self.lights_var, self._on_lights)
+        self.lights_toggle = self._last_toggle
         self._switch(switches, "Start with Windows", app.startup_var, app._on_startup_checkbox)
-        make_label(body, ui, "DPI and polling changes are saved to the mouse", "label", theme.MUTED,
-                   theme.SURFACE).pack(anchor="w", pady=(px(10), 0))
+        # Status line: what is saved where at rest; Saving..., Saved or the error after a change here
+        line = tk.Frame(body, bg=theme.SURFACE)
+        line.pack(fill="x", pady=(px(10), 0))
+        self.note_icon = make_label(line, ui, "", "icon_small", theme.MUTED, theme.SURFACE)
+        self.note_icon.pack(side="left", padx=(0, px(6)))
+        self.note_label = make_label(line, ui, REST_TEXT, "label", theme.MUTED, theme.SURFACE, justify="left",
+                                     anchor="w", wraplength=px(INNER - 24))
+        self.note_label.pack(side="left", fill="x")
+        self._set_note(REST_TEXT, "rest")
 
         top.update_idletasks()
         self._round_corners()
@@ -266,10 +295,12 @@ class TrayPanel:
         row.pack_propagate(False)
         lbl = make_label(row, ui, title, "small", theme.TEXT, theme.SURFACE, cursor="hand2")
         lbl.pack(side="left")
-        lbl.bind("<Button-1>", lambda e: (var.set(not var.get()), command()))
         hint = make_label(row, ui, "", "label", theme.MUTED, theme.SURFACE)
         hint.pack(side="left", padx=(px(10), 0))
-        Toggle(row, ui, var, command, width=30, height=16).pack(side="right")
+        self._last_toggle = Toggle(row, ui, var, command, width=30, height=16)
+        self._last_toggle.pack(side="right")
+        lbl.bind("<Button-1>", lambda e, t=self._last_toggle: (var.set(not var.get()), command())
+                 if t.enabled else None)
         return hint
 
     def _round_corners(self) -> None:
@@ -302,13 +333,54 @@ class TrayPanel:
             chip.pack(side="left", padx=(0 if k == 0 else px(STAGE_GAP), 0))
 
     def _pick_stage(self, idx: int) -> None:
+        self._begin()
         self.app.quick_set_dpi_stage(idx)
 
     def _pick_polling(self, rate: int) -> None:
+        self._begin()
         self.app.quick_set_polling(rate)
 
     def _on_lights(self) -> None:
+        self._begin()
         self.app.set_lights(bool(self.lights_var.get()))
+
+    # ---- status line --------------------------------------------------------------------
+
+    def _begin(self) -> None:
+        self._waiting_since = time.monotonic()
+        self._set_note("Saving...", "busy", int(WAIT_S * 1000))     # (back to rest if nothing comes)
+
+    def report(self, msg: str, kind: str) -> None:
+        """The app's status messages: the result of a change made here (ok or error) is shown
+        on the bottom line for a moment; the rest is for the window."""
+        if self._waiting_since is None or self.top is None or kind not in ("ok", "error"):
+            return
+        if time.monotonic() - self._waiting_since > WAIT_S:
+            self._waiting_since = None
+            return
+        self._waiting_since = None
+        if kind == "error":
+            text = msg.split(": ", 1)[1] if msg.startswith(("Write failed: ", "Lighting failed: ")) else msg
+            text = text.replace(", then try again", "")       # one line: the panel keeps its size
+            self._set_note(text[:1].upper() + text[1:], "error", ERROR_MS)
+        else:
+            capped = "capped polling to" in msg
+            text = "Saved to the mouse" + (" · polling capped by the mouse" if capped else "")
+            self._set_note(text, "ok", SAVED_MS)
+
+    def _set_note(self, text: str, kind: str, back_ms: int = 0) -> None:
+        if self.top is None:
+            return
+        cancel_after(self.top, self._note_job)
+        self._note_job = None
+        icon, color, fg = {"busy": ("sync", theme.MUTED, theme.MUTED), "ok": ("check", theme.SUCCESS, theme.SUCCESS),
+                           "error": ("error", theme.DANGER, theme.DANGER)}.get(kind, (None, theme.MUTED, theme.MUTED))
+        self.note_icon.configure(text=self.ui.icon(icon) if icon else "", fg=color)
+        self.note_icon.pack_configure(padx=(0, self.ui.px(6) if icon else 0))
+        self.note_label.configure(text=text, fg=fg)
+        self.note = (text, kind)
+        if back_ms:
+            self._note_job = self.top.after(back_ms, lambda: self._set_note(REST_TEXT, "rest"))
 
     # ---- state ------------------------------------------------------------------------
 
@@ -345,6 +417,12 @@ class TrayPanel:
             self.detail_label.configure(text="Move the mouse to wake it" if asleep else "Plug in the cable or dongle")
             self.cells.set(None, theme.MUTED)
 
+        # Stages, polling and lights are written to the mouse: not while it can't be reached
+        usable = connected and not asleep and table is not None
+        for chip in self._all_stages:
+            chip.set_usable(usable)
+        self.poll_seg.set_enabled(usable)
+        self.lights_toggle.set_enabled(connected and not asleep)
         if table is not None and connected:
             self._show_stages([i for i, s in enumerate(table.stages) if s.enabled or i == table.active_stage])
             for chip in self.stages:

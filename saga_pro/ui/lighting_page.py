@@ -83,10 +83,16 @@ class EffectTiles(tk.Canvas):
         self._tw = (width - (self.COLS - 1) * self.GAP) / self.COLS
         self._th = self.TILE_H
         super().__init__(parent, width=px(width), height=px(rows * self._th + (rows - 1) * self.GAP),
-                         bg=theme.SURFACE, highlightthickness=0, bd=0, cursor="hand2")
+                         bg=theme.SURFACE, highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
         self._on_select = on_select
         self._selected = EFFECTS[0].key
         self._hover: Optional[str] = None
+        self._focus = False
+        # Keyboard: arrows pick the effect next to it (Up/Down a row), like the other choices
+        for seq, d in (("<Left>", (0, -1)), ("<Right>", (0, 1)), ("<Up>", (-1, 0)), ("<Down>", (1, 0))):
+            self.bind(seq, lambda e, d=d: self._step(*d))
+        self.bind("<FocusIn>", lambda e: self._set_focus(True))
+        self.bind("<FocusOut>", lambda e: self._set_focus(False))
         self._tiles = {}
         self._strips: dict = {}
         for i, eff in enumerate(EFFECTS):
@@ -98,7 +104,7 @@ class EffectTiles(tk.Canvas):
             strip = self.create_image(x + px(12), y + px(self._th - 9), anchor="nw")
             self._tiles[eff.key] = (bg, txt, strip, x, y)
             for item in (bg, txt, strip):
-                self.tag_bind(item, "<Button-1>", lambda e, k=eff.key: self._on_select(k))
+                self.tag_bind(item, "<Button-1>", lambda e, k=eff.key: (self.focus_set(), self._on_select(k)))
                 self.tag_bind(item, "<Enter>", lambda e, k=eff.key: self._set_hover(k))
                 self.tag_bind(item, "<Leave>", lambda e: self._set_hover(None))
         self._paint()
@@ -106,6 +112,20 @@ class EffectTiles(tk.Canvas):
     def _set_hover(self, key: Optional[str]) -> None:
         self._hover = key
         self._paint()
+
+    def _set_focus(self, focus: bool) -> None:
+        self._focus = focus
+        self._paint()
+
+    def _step(self, drow: int, dcol: int) -> str:
+        keys = [e.key for e in EFFECTS]
+        r, c = divmod(keys.index(self._selected), self.COLS)
+        i = (r + drow) * self.COLS + (c + dcol)
+        if dcol and not 0 <= c + dcol < self.COLS:
+            i = keys.index(self._selected) + dcol           # Left/Right go on to the row before/after
+        if 0 <= i < len(keys):
+            self._on_select(keys[i])
+        return "break"
 
     def set_selected(self, key: str) -> None:
         self._selected = key
@@ -128,6 +148,8 @@ class EffectTiles(tk.Canvas):
             sel, hov = key == self._selected, key == self._hover
             fill = theme.SURFACE_2 if sel else (theme.SURFACE_HOVER if hov else theme.SURFACE)
             border = theme.ACCENT if sel else (theme.BORDER_STRONG if hov else theme.BORDER)
+            if sel and self._focus:
+                border = theme.FOCUS                           # keyboard focus: the shared ring
             bw = max(1, ui.px(1))
             self.itemconfigure(bg, image=ui.rrect(w, h, ui.px(6), fill, theme.SURFACE, border, bw))
             self.itemconfigure(txt, fill=theme.TEXT if sel else (theme.TEXT_2 if hov else theme.TEXT_3))
@@ -427,7 +449,7 @@ class PresetList(tk.Canvas):
         self.ui = ui
         self._width = ui.px(width)
         super().__init__(parent, width=self._width, height=ui.px(self.ROW_H * 5), bg=theme.SURFACE,
-                         highlightthickness=0, bd=0)
+                         highlightthickness=0, bd=0, takefocus=1)
         self.page = page
         self._hover: Optional[int] = None
         self._imgs: List[tk.PhotoImage] = []
@@ -436,6 +458,16 @@ class PresetList(tk.Canvas):
         self._confirm_job: Optional[str] = None
         self.bind("<Motion>", self._on_motion)
         self.bind("<Escape>", lambda e: self.cancel_delete())
+        # Keyboard: Up/Down pick the preset above/below, F2 renames it, Delete asks to delete it
+        # (Enter then deletes, Esc cancels)
+        self._focus = False
+        self.bind("<Up>", lambda e: self._step(-1))
+        self.bind("<Down>", lambda e: self._step(1))
+        self.bind("<F2>", lambda e: self.start_rename(self.page.cfg.index_of(self.page.cfg.active_id)))
+        self.bind("<Delete>", lambda e: self.ask_delete(self.page.cfg.active_id))
+        self.bind("<Return>", self._on_return)
+        self.bind("<FocusIn>", lambda e: self._set_focus(True))
+        self.bind("<FocusOut>", lambda e: self._set_focus(False))
         self.bind("<Leave>", lambda e: self._set_hover(None))
         self.bind("<Button-1>", self._on_click)
         self.bind("<Double-Button-1>", self._on_double)
@@ -454,6 +486,26 @@ class PresetList(tk.Canvas):
     def _on_motion(self, e: tk.Event) -> None:
         self._set_hover(self._row_at(e.y))
 
+    def _set_focus(self, focus: bool) -> None:
+        if focus != self._focus:
+            self._focus = focus
+            self.redraw()
+
+    def _step(self, delta: int) -> str:
+        cfg = self.page.cfg
+        i = cfg.index_of(cfg.active_id) + delta
+        if self._confirm is None and 0 <= i < len(cfg.presets):
+            self.page.select_preset(cfg.presets[i].id)
+            self.ensure_visible(i)
+        return "break"
+
+    def _on_return(self, _e=None) -> str:
+        if self._confirm is not None:
+            asked = self._confirm
+            self.cancel_delete()
+            self.page.delete_preset(asked)
+        return "break"
+
     def _icon_hit(self, e: tk.Event) -> Optional[str]:
         for item in self.find_overlapping(e.x - 2, self.canvasy(e.y) - 2, e.x + 2, self.canvasy(e.y) + 2):
             for tag in self.gettags(item):
@@ -467,6 +519,7 @@ class PresetList(tk.Canvas):
             return
         icon = self._icon_hit(e)
         preset = self.page.cfg.presets[i]
+        self.focus_set()
         if self._confirm is not None:
             asked = self._confirm
             self.cancel_delete()
@@ -540,9 +593,9 @@ class PresetList(tk.Canvas):
                 continue
             is_active, hov = p.id == active, i == self._hover
             if is_active or hov:
+                ring = (theme.FOCUS if self._focus else theme.ACCENT) if is_active else None
                 img = ui.rrect(self._width, rh - px(2), px(6), theme.SURFACE_2 if is_active else theme.SURFACE_HOVER,
-                               theme.SURFACE, theme.ACCENT if is_active else None,
-                               max(1, px(1)) if is_active else 0)
+                               theme.SURFACE, ring, max(1, px(1)) if is_active else 0)
                 self._imgs.append(img)
                 self.create_image(0, y + px(1), image=img, anchor="nw")
             cols = [color_at(p, k / 24) for k in range(24)] if p.spec.animated else [color_at(p, 0)]
@@ -889,7 +942,7 @@ class LightingPage:
         animated = p.spec.animated
         self.speed_slider.set_enabled(animated)
         self.speed_label.configure(text=f"{p.speed}%" if animated else "—")
-        self.speed_title.configure(fg=theme.MUTED if animated else theme.DISABLED)
+        self.speed_title.configure(fg=theme.MUTED if animated else theme.TEXT_OFF)
         if p.spec.colors == "two":
             self.smooth_box.pack(side="right")
         else:

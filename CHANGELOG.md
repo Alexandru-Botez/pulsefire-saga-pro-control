@@ -9,9 +9,15 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ### Added
 - **Unsaved changes**: when Performance or Lighting holds changes the mouse does not have, the status bar says so (instead of "Synced"), a **Reset** button next to Apply now puts back what the mouse has, and the page's tab gets an amber dot while you are on another page.
+- **Tray panel, status line**: after a change in the panel its last line says *Saving...*, then *Saved to the mouse* or what went wrong (say, the mouse is asleep). While the mouse can't be reached, the DPI stages, polling rate and Lights switch are dimmed and do nothing.
+- **Keyboard**: the effect tiles and the preset list can be reached with Tab. Arrows pick an effect or a preset, F2 renames a preset, Delete asks to delete it (Enter confirms). Switches turn with Enter as well as Space.
 
 ### Changed
 - **Deleting a preset** asks in its row ("Delete?" with Cancel and Delete, Esc or 4 seconds cancel) instead of a Windows dialog.
+- **Easier to read**: the DPI scale's numbers, a stage that is off, the days to come under the battery chart and "Esc to undo" in the color picker are brighter (at least 4.5:1 contrast).
+- **One focus ring**: the outline that shows where the keyboard is now looks the same on every control (it was red on sliders and number fields and nearly invisible on choices).
+- **Animation effects off in Windows**: switches move at once and the on-screen DPI appears and goes without fading.
+- The tray panel's last line now says the lights are saved to the mouse too.
 
 ## [2.0] - 2026-12-09
 

@@ -59,6 +59,18 @@ class OverlayTests(unittest.TestCase):
         self.assertTrue(pump(self.root, 3.0, until=lambda: not self.overlay.visible))
         self.assertFalse(ctypes.windll.user32.IsWindowVisible(self.overlay._hwnd))
 
+    def test_no_fades_with_animation_effects_off(self):
+        from saga_pro.ui import motion
+        motion.set_animations(False)
+        self.addCleanup(motion.set_animations, None)
+        self.overlay.show(1, 800, (0, 0, 255), STAGES)
+        self.overlay._tick()                                          # the first frame: fully shown
+        self.assertAlmostEqual(float(self.overlay.top.attributes("-alpha")), self.O.MAX_ALPHA, places=2)
+        self.overlay._hold_until = 0
+        self.overlay._tick()                                          # hold over...
+        self.overlay._tick()                                          # ...and gone at once
+        self.assertFalse(self.overlay.visible)
+
     def test_a_new_change_restarts_the_time_on_screen(self):
         self.overlay.show(0, 400, (255, 0, 0), STAGES)
         pump(self.root, 1.0)

@@ -17,7 +17,7 @@ import tkinter as tk
 from ctypes import wintypes
 from typing import Optional, Sequence, Tuple
 
-from . import icons, theme
+from . import icons, motion, theme
 from .gfx import rgb_to_hex
 from .widgets import Ui
 
@@ -232,8 +232,9 @@ class DpiOverlay:
 
     def _tick(self) -> None:
         self._job = None
+        fade = motion.animations_enabled()       # Windows' "Animation effects" off: no fades, it just shows
         if self._phase == "in":
-            self._alpha = min(MAX_ALPHA, self._alpha + MAX_ALPHA * STEP_MS / FADE_IN_MS)
+            self._alpha = min(MAX_ALPHA, self._alpha + MAX_ALPHA * STEP_MS / FADE_IN_MS) if fade else MAX_ALPHA
             if self._alpha >= MAX_ALPHA:
                 self._phase = "hold"
         elif self._phase == "hold":
@@ -243,7 +244,7 @@ class DpiOverlay:
                 return
             self._phase = "out"
         elif self._phase == "out":
-            self._alpha = max(0.0, self._alpha - MAX_ALPHA * STEP_MS / FADE_OUT_MS)
+            self._alpha = max(0.0, self._alpha - MAX_ALPHA * STEP_MS / FADE_OUT_MS) if fade else 0.0
             if self._alpha <= 0.0:
                 self.hide()
                 return

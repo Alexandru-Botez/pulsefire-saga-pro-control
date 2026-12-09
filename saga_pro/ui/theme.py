@@ -27,7 +27,9 @@ TEXT_2 = "#B8B8BF"
 TEXT_3 = "#A3A3AB"
 MUTED = "#8E8E95"        # labels (5.8:1 on the panels)
 DIM = "#5E5E66"          # decoration only (ticks, separators): never text that has to be read
-DISABLED = "#4A4A52"
+DISABLED = "#4A4A52"     # switched-off decoration (hollow LEDs, tracks); text uses TEXT_OFF
+TEXT_OFF = "#7B7B84"     # text of something switched off, still readable (4.5:1 on the panels)
+FOCUS = TEXT_2           # the keyboard focus ring, the same on every control
 
 # Brand & states
 ACCENT = "#E31837"          # HyperX red (white text on it: 4.7:1)
