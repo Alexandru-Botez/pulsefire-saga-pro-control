@@ -10,7 +10,13 @@ A lightweight Windows replacement for HyperX NGENUITY, made for the **HyperX Pul
 - **Polling rate**: 125 to 4000 Hz.
 - **Lighting**: 7 effects, brightness, speed and presets, previewed live on the mouse; a color picker with hex codes and recent colors.
 - **Save to mouse**: settings stay in the mouse's memory, even with the app closed. Changes not saved yet are shown, and **Reset** puts back what the mouse has.
-- **Battery**: tray icon that fills with the charge, time left and time to full, level chart (7 days to a year, the year folded into rows of three months; point at it to read a time, click a row to open it) with a forecast to empty (or full), how much each lights setting uses, battery health (charge cycles, drain week by week and month by month), every recorded charge, notifications when low or full (Settings page and tray menu).
+- **Battery**:
+  - Tray icon that fills with the charge; time left and time to full.
+  - Level chart from 7 days to a year, with a forecast to empty (or full). Point at it to read a time; in the year view, click a row to open its months.
+  - How much each lights setting uses.
+  - Health: charge cycles and the drain week by week and month by month.
+  - Every recorded charge.
+  - Notifications when low or full (Settings page and tray menu).
 - **Tray panel**: DPI stage, polling rate and lights in one click, with a line that says when they are saved.
 - **On-screen DPI** when you press the mouse's DPI button, on the monitor the pointer is on.
 - **Double-click filter** for a worn switch.
