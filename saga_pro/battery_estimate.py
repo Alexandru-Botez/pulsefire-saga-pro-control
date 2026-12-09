@@ -44,6 +44,8 @@ WEIGHT_UNKNOWN = 0.25                # time recorded before the settings were (o
 WEIGHT_OTHER = 0.05                  # time with other lights or polling rate than now
 MIN_DROP_PCT = 3                     # before that, HyperX's rating
 MIN_SPAN_S = 2 * 3600
+PROFILE_MIN_DROP_PCT = 10            # a lights setting's own drain, shown once it has this much...
+PROFILE_MIN_SPAN_S = 86400           # ...over a day at least (less is mostly chance: a night asleep)
 CONTINUOUS_S = 10 * 60               # readings closer than this: the app saw the change happen
 MAX_STEP_S = 30 * 60                 # one percent of charge never takes longer than this
 CURRENT_SAMPLES = 5                  # last steps of the charge going on now that set its speed
@@ -437,9 +439,10 @@ class BatteryHistory:
 
     # ---- statistics, for the Battery page ----------------------------------------------
 
-    def drain_by_profile(self, now: Optional[float] = None) -> Dict[str, float]:
+    def drain_by_profile(self, now: Optional[float] = None) -> Dict[str, Optional[float]]:
         """Percent used per day with each of the settings seen (only time recorded with that
-        setting, recent days counting more), for those with enough data: {"off/std": 9.1, ...}."""
+        setting, recent days counting more): {"off/std": 9.1, "dim/std": None, ...}, None for a
+        setting used too little yet to tell (under 10 % over a day)."""
         now = time.time() if now is None else now
         entries = self.entries()
         steps = self._steps(entries)
@@ -448,7 +451,7 @@ class BatteryHistory:
         return self._by_profile(steps, now)
 
     @staticmethod
-    def _by_profile(steps: List[Tuple[float, float, int, Optional[str]]], now: float) -> Dict[str, float]:
+    def _by_profile(steps: List[Tuple[float, float, int, Optional[str]]], now: float) -> Dict[str, Optional[float]]:
         sums: Dict[str, List[float]] = {}          # profile -> [drop, span, weighted drop, weighted span]
         for t0, t1, dl, then in steps:
             if then is None:
@@ -459,8 +462,8 @@ class BatteryHistory:
             acc[1] += t1 - t0
             acc[2] += w * dl
             acc[3] += w * (t1 - t0)
-        return {p: 86400.0 * a[2] / a[3] for p, a in sums.items()
-                if a[0] >= MIN_DROP_PCT and a[1] >= MIN_SPAN_S and a[3] > 0}
+        return {p: 86400.0 * a[2] / a[3] if a[0] >= PROFILE_MIN_DROP_PCT and a[1] >= PROFILE_MIN_SPAN_S
+                and a[3] > 0 else None for p, a in sums.items()}
 
     def drain_by_month(self, now: Optional[float] = None, profile: Optional[str] = None,
                        months: int = 12) -> List[Tuple[float, Optional[float]]]:

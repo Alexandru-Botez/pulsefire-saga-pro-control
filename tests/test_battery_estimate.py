@@ -123,18 +123,18 @@ class BatteryEstimateTests(unittest.TestCase):
         self.hist.profile = B.usage_profile(False, 0, 1000)
         self.feed.run(100, 80, 3 * H, D)                # 8 % a day
         self.hist.profile = B.usage_profile(True, 100, 1000)
-        self.feed.run(80, 70, 1 * H, D)                 # lights on: 24 % a day
+        self.feed.run(80, 50, 1 * H, D)                 # lights on: 24 % a day
         t = self.feed.t
         steps = self.hist._drain_steps(self.hist.entries())
         later = t + 3 * 86400
         for now in (t, later):                          # as worked out from scratch, at either time
-            self.assertAlmostEqual(self.hist.estimate(70, D, now=now).seconds,
-                                   70 * self.hist._per_pct(steps, now, self.hist.profile), delta=1)
+            self.assertAlmostEqual(self.hist.estimate(50, D, now=now).seconds,
+                                   50 * self.hist._per_pct(steps, now, self.hist.profile), delta=1)
             by = self.hist.drain_by_profile(now=now)
             for prof, rate in self.hist._by_profile(steps, now).items():
                 self.assertAlmostEqual(by[prof], rate, places=6)
         with mock.patch.object(self.hist, "_drain_steps", side_effect=AssertionError("worked out again")):
-            self.hist.estimate(70, D, now=later)        # nothing new: from what was kept
+            self.hist.estimate(50, D, now=later)        # nothing new: from what was kept
             self.hist.drain_per_day(later)
             self.hist.drain_by_profile(later)
             self.hist.charges()
@@ -145,20 +145,28 @@ class BatteryEstimateTests(unittest.TestCase):
         copy.append([later, 1, "d", 1])                 # a copy of the list
         self.assertEqual(len(self.hist.entries()), len(copy) - 1)
         rate = self.hist.drain_by_profile(later)["bright/std"]
-        self.feed.run(70, 60, 0.5 * H, D)               # a new reading: worked out again
+        self.feed.run(50, 40, 0.5 * H, D)               # a new reading: worked out again
         self.assertGreater(self.hist.drain_by_profile(self.feed.t)["bright/std"], rate)
 
     def test_drain_for_each_setting(self):
         self.hist.profile = B.usage_profile(False, 0, 1000)
         self.feed.run(100, 80, 3 * H, D)                # lights off: 8 % a day
         self.hist.profile = B.usage_profile(True, 100, 1000)
-        self.feed.run(80, 60, 1 * H, D)                 # lights on: 24 % a day
+        self.feed.run(80, 60, 1 * H, D)                 # lights on: 20 % in 20 h, not a day yet
+        self.assertEqual(self.hist.drain_by_profile(now=self.feed.t)["bright/std"], None)
+        self.feed.run(60, 50, 1 * H, D)                 # 30 % in 30 h: 24 % a day
         by = self.hist.drain_by_profile(now=self.feed.t)
         self.assertAlmostEqual(by["off/std"], 8, delta=0.5)
         self.assertAlmostEqual(by["bright/std"], 24, delta=1.5)
         self.hist.profile = B.usage_profile(True, 30, 1000)
-        self.feed.run(60, 59, 1 * H, D)                 # too little with the lights dim yet
-        self.assertNotIn("dim/std", self.hist.drain_by_profile(now=self.feed.t))
+        self.feed.run(50, 49, 1 * H, D)                 # too little with the lights dim yet: used, no value
+        by = self.hist.drain_by_profile(now=self.feed.t)
+        self.assertIn("dim/std", by)
+        self.assertIsNone(by["dim/std"])
+        self.feed.run(49, 41, 30 * 60, D)               # 9 % in 5 h: still too little...
+        self.assertIsNone(self.hist.drain_by_profile(now=self.feed.t)["dim/std"])
+        self.feed.run(41, 33, 3 * H, D)                 # ...17 % over 30 h: enough
+        self.assertIsNotNone(self.hist.drain_by_profile(now=self.feed.t)["dim/std"])
 
     def test_drain_month_by_month(self):
         self.feed.run(100, 90, 2 * H, D)                # two months ago: 12 % a day

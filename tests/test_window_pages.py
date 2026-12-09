@@ -382,9 +382,10 @@ class WindowPagesTests(unittest.TestCase):
         hist = app.battery_history
         h = 3600
         with hist._lock:      # 4 days ago: lights on, 1 % an hour; since then off, 1 % every 3 h
-            hist._entries = [[now - 4 * 86400 + k * h, 100 - k, "d", 1, "bright/std"] for k in range(20)]
-            t = now - 4 * 86400 + 20 * h
-            hist._entries += [[t + k * 3 * h, 80 - k, "d", 1, "off/std"] for k in range(1, 20)]
+            hist._entries = [[now - 4 * 86400 + k * h, 100 - k, "d", 1, "bright/std"] for k in range(30)]
+            t = now - 4 * 86400 + 30 * h
+            hist._entries += [[t + k * 3 * h, 70 - k, "d", 1, "off/std"] for k in range(1, 20)]
+            hist._entries += [[t + 57 * h + k * h, 51 - k, "d", 1, "dim/std"] for k in range(1, 3)]
         hist.profile = "off/std"
         app.select_page(A.PAGE_BATTERY)
         page = app.battery_page
@@ -395,7 +396,16 @@ class WindowPagesTests(unittest.TestCase):
         self.assertAlmostEqual(bars["off"][0], 8, delta=0.5)        # 1 % every 3 h
         self.assertAlmostEqual(bars["bright"][0], 24, delta=1.5)    # 1 % an hour
         self.assertEqual((bars["dim"], bars["off"][1], bars["bright"][1]), ((None, False), True, False))
-        self.assertEqual(page.drain_tile.texts[2], "Lights off")
+        t = page.drain_tile                                          # a row each: name, bar, %/day or "not yet"
+        texts = [t.itemcget(i, "text") for i in t.find_withtag("bars") if t.type(i) == "text"]
+        self.assertEqual(texts, ["Off", "8 %/d", "Dim", "learning", "On", "24 %/d"])   # dim: 2 % so far
+        self.assertEqual(page.drain_tile.texts[2], "")               # the setting of now: its row, in color
+        bars = [i for i in t.find_withtag("bars") if t.type(i) == "image"]
+        self.assertEqual(len(bars), 3 + 2)                           # 3 tracks, 2 bars
+        widths = [t.bbox(i)[2] - t.bbox(i)[0] for i in bars]
+        track = widths[0]
+        self.assertAlmostEqual(widths[1] / track, 8 / 30, delta=0.05)     # 0-30 %/day, one bar does not fill it
+        self.assertAlmostEqual(widths[4] / track, 24 / 30, delta=0.05)
         self.assertIn("Lights on: 24 %/day", page._drain_tip())
         # ~7.6 days to empty, on the same time scale as the past: past the 35 % of the width a
         # 7-day chart has for it, the line leaves the chart; 30 days fit it, to 0 % and the day

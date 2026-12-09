@@ -1,6 +1,6 @@
 """
 Battery page. On the left, the read-outs: the level now, time left (or to full), the average
-drain with a bar for each lights setting under it, and the last full charge. On the right, the
+drain with a row for each lights setting under it, and the last full charge. On the right, the
 level over the last 7 / 14 / 30 / 90 days, going on past "now" as a dashed forecast to empty
 (or full), or over the last year folded into rows of three months (a click on a row opens those
 months like the 90 days); under it a card with a switch between the battery's health (charge cycles,
@@ -19,7 +19,7 @@ import tkinter as tk
 from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
 
 from . import theme
-from ..battery_estimate import Charge, Estimate, profile_label
+from ..battery_estimate import Charge, Estimate
 from ..device.protocol import BatteryInfo, ChargeStatus
 from .gfx import Image, StrokeLayer, mix, rgb_to_hex, sd_circle
 from .performance_page import TITLE_H, page_title
@@ -33,7 +33,8 @@ AXIS_H = 34                     # the calendar under the chart: two rows
 GAP = 10
 LEFT_W = 200                    # the read-outs column
 TILE_H = 66                     # Now, Time left
-DRAIN_H = 122                   # Average drain, with its bars
+DRAIN_H = 122                   # Average drain, with a row for each lights setting
+DRAIN_SCALE = 30.0              # %/day a full bar is (more if one setting uses more)
 FULL_H = 70                     # Last full (whatever is left of the column)
 BOTTOM_H = 128                  # the Health / Charges card, under the chart
 CHARGE_ROWS = 3
@@ -622,12 +623,13 @@ class BatteryPage:
         full_h = body_h - TILE_H * 2 - DRAIN_H - 3 * GAP
         self.now_tile = Tile(left, ui, "Now", LEFT_W, TILE_H)
         self.left_tile = Tile(left, ui, "Time left", LEFT_W, TILE_H)
-        self.drain_tile = Tile(left, ui, "Average drain", LEFT_W, DRAIN_H, text_height=72)
+        self.drain_tile = Tile(left, ui, "Average drain", LEFT_W, DRAIN_H, text_height=TILE_H)   # value as in Now
         self.full_tile = Tile(left, ui, "Last full", LEFT_W, full_h)
         for i, t in enumerate((self.now_tile, self.left_tile, self.drain_tile, self.full_tile)):
             t.pack(pady=(0 if i == 0 else px(GAP), 0))
         self.drain_bars: List[Tuple[str, Optional[float], bool]] = []   # (lights, %/day, now) (tests)
-        self._by_profile: Dict[str, float] = {}
+        self._learning: set = set()            # lights settings used too little yet to tell
+        self._by_profile: Dict[str, Optional[float]] = {}
         Tooltip(self.drain_tile, ui, self._drain_tip, width=300)
 
         # Right: the level over time, and under it health and the last charges
@@ -707,7 +709,7 @@ class BatteryPage:
         if drain is None:
             self.drain_tile.set("--", "Not enough data yet", theme.MUTED)
         else:
-            self.drain_tile.set(f"{drain:.0f} %/d", profile_label(hist.profile))
+            self.drain_tile.set(f"{drain:.0f} %/d")       # the setting of now: its row, under it
         self._draw_drain_bars(hist.profile if drain is not None else None)
 
         charges = hist.charges(limit=None)
@@ -814,33 +816,40 @@ class BatteryPage:
             self.left_tile.set(est.short(), sub, theme.TEXT if est.seconds is not None else theme.MUTED,
                                label="Time left")
 
-    # ---- average drain: a bar for each lights setting, under the value -----------------
+    # ---- average drain: a row for each lights setting, under the value -----------------
 
     def _draw_drain_bars(self, profile: Optional[str]) -> None:
-        """Under the value: %/day with the lights off, dim and on (at the polling rate of now),
-        the setting of now in color and the others gray; a short dash where there is no data
-        with that setting yet."""
+        """Under the value, a row for each lights setting (at the polling rate of now): its %/day
+        as a bar on a fixed scale (0-30 %/day, more if needed: one setting known does not fill
+        it) and as a number; "learning" while it has been used too little to tell, "not yet"
+        when not at all. The setting of now in color."""
         t, ui, px = self.drain_tile, self.ui, self.ui.px
         t.delete("bars")
         self.drain_bars = []
-        empty = profile is None and not self._by_profile        # where the bars will be, until then
-        h = int(t.cget("height"))
+        empty = profile is None and not self._by_profile        # where the rows will be, until then
+        h, w = int(t.cget("height")), int(t.cget("width"))
         lights_now, _, poll = (profile or "?/std").partition("/")
         rates = [(key, label, self._by_profile.get(f"{key}/{poll}")) for key, label in LIGHTS]
-        top = max((r for _k, _l, r in rates if r), default=0.0)
-        base, tallest = h - px(25), px(30)
-        bw, stride = px(22), px(30)
+        self._learning = {key for key, _l, rate in rates if rate is None and f"{key}/{poll}" in self._by_profile}
+        scale = max([DRAIN_SCALE] + [r for _k, _l, r in rates if r])
+        x_name, x_track = px(12), px(44)
+        x_value = w - px(12)
+        track_w = x_value - x_track - ui.measure("learning", "label") - px(8)    # the widest text on the right
+        bar_h = max(4, px(6))
         for i, (key, label, rate) in enumerate(rates):
-            x0 = px(12) + i * stride
-            now = key == lights_now
-            if rate and top:
-                bh = max(px(4), round(tallest * rate / top))
-                round_rect(t, x0, base - bh, x0 + bw, base, px(3), theme.SUCCESS if now else theme.TRACK_ON_RAISED,
-                           ("bars",))
-            else:                                                   # no data with that setting yet
-                t.create_rectangle(x0, base - px(2), x0 + bw, base, width=0, fill=theme.TRACK, tags=("bars",))
-            t.create_text(x0 + bw / 2, base + px(12), text=label, anchor="center", font=ui.font("label"),
-                          fill=theme.TEXT_2 if now and not empty else theme.MUTED, tags=("bars",))
+            y = h - px(13) - (len(rates) - 1 - i) * px(16)
+            now = key == lights_now and not empty
+            t.create_text(x_name, y, text=label, anchor="w", font=ui.font("label"),
+                          fill=theme.TEXT if now else theme.MUTED, tags=("bars",))
+            t.create_image(x_track, y, anchor="w", image=ui.rrect(track_w, bar_h, bar_h / 2, theme.TRACK),
+                           tags=("bars",))
+            if rate:
+                bw = max(bar_h, round(track_w * min(1.0, rate / scale)))
+                t.create_image(x_track, y, anchor="w", tags=("bars",),
+                               image=ui.rrect(bw, bar_h, bar_h / 2, theme.SUCCESS if now else theme.DIM))
+            text = f"{rate:.0f} %/d" if rate else ("learning" if key in self._learning else "not yet")
+            t.create_text(x_value, y, text=text, anchor="e",
+                          font=ui.font("label"), fill=theme.TEXT if now and rate else theme.MUTED, tags=("bars",))
             if not empty:
                 self.drain_bars.append((key, rate, now))
 
@@ -850,7 +859,8 @@ class BatteryPage:
         lines = ["Battery used a day with each lights setting, from your own use (recent days count more):"]
         for key, rate, now in self.drain_bars:
             name = {"off": "Lights off", "dim": "Lights dim (up to 40 %)", "bright": "Lights on"}[key]
-            text = f"{rate:.0f} %/day, a charge lasts ~{100 / rate:.1f} days" if rate else "not enough data yet"
+            text = f"{rate:.0f} %/day, a charge lasts ~{100 / rate:.1f} days" if rate else (
+                "learning: shown after 10 % used over a day with it" if key in self._learning else "not used yet")
             lines.append(f"{name}: {text}" + ("  ← now" if now else ""))
         return "\n".join(lines)
 
