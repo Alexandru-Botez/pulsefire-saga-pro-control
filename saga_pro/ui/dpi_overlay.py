@@ -18,10 +18,11 @@ from ctypes import wintypes
 from typing import Optional, Sequence, Tuple
 
 from . import icons, motion, theme
-from .gfx import rgb_to_hex
+from .gfx import readable, rgb_to_hex
+from .screens import work_area_at_pointer
 from .widgets import Ui
 
-WIDTH, HEIGHT = 200, 60          # 96-DPI px
+WIDTH, HEIGHT = 216, 60          # 96-DPI px: room for "26,000 DPI" and 5 pips
 BOTTOM_GAP = 64                  # above the bottom of the work area (taskbar excluded)
 MAX_ALPHA = 0.96
 FADE_IN_MS, HOLD_MS, FADE_OUT_MS = 90, 1200, 240
@@ -38,13 +39,8 @@ if sys.platform == "win32":
     HWND_TOPMOST = -1
     SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE, SWP_SHOWWINDOW = 0x1, 0x2, 0x10, 0x40
     SW_HIDE = 0
-    MONITOR_DEFAULTTONEAREST = 2
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND = 33, 2
     DWMWA_BORDER_COLOR = 34
-
-    class MONITORINFO(ctypes.Structure):
-        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
-                    ("dwFlags", wintypes.DWORD)]
 
     user32.GetParent.argtypes = [wintypes.HWND]
     user32.GetParent.restype = wintypes.HWND
@@ -56,11 +52,6 @@ if sys.platform == "win32":
                                     ctypes.c_int, wintypes.UINT]
     user32.SetWindowPos.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-    user32.MonitorFromPoint.restype = wintypes.HMONITOR
-    user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(MONITORINFO)]
-    user32.GetMonitorInfoW.restype = wintypes.BOOL
     dwmapi.DwmSetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
     dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
 
@@ -75,20 +66,6 @@ def _colorref(color: str) -> int:
     return r | (g << 8) | (b << 16)
 
 
-def work_area_at_pointer(root: tk.Misc) -> Tuple[int, int, int, int]:
-    """(left, top, right, bottom) of the work area of the monitor the pointer is on."""
-    if sys.platform == "win32":
-        pt = wintypes.POINT()
-        if user32.GetCursorPos(ctypes.byref(pt)):
-            mi = MONITORINFO()
-            mi.cbSize = ctypes.sizeof(MONITORINFO)
-            mon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
-            if mon and user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
-                r = mi.rcWork
-                return r.left, r.top, r.right, r.bottom
-    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
-
-
 class DpiOverlay:
     def __init__(self, root: tk.Misc, ui: Ui) -> None:
         self.root, self.ui = root, ui
@@ -101,6 +78,8 @@ class DpiOverlay:
         self._hold_until = 0.0
         self.shown: Optional[Tuple[int, int]] = None      # (stage index, DPI) on screen
         self._images = []
+        self.text_right = self.stage_right = self.pips_left = 0      # where texts end, pips begin (tests)
+        self.active_pip: Optional[str] = None
 
     @property
     def visible(self) -> bool:
@@ -152,13 +131,17 @@ class DpiOverlay:
         c.create_text(x + ui.measure(num, "ring") + px(5), px(24), text="DPI", font=ui.font("label"),
                       fill=theme.MUTED, anchor="w")
         c.create_text(x, px(42), text=f"Stage {stage + 1}", font=ui.font("tiny"), fill=theme.MUTED, anchor="w")
-        # One pip per enabled stage, the active one in its LED color
+        self.stage_right = x + ui.measure(f"Stage {stage + 1}", "tiny")
+        self.text_right = x + ui.measure(num, "ring") + px(5) + ui.measure("DPI", "label")      # (tests)
+        # One pip per enabled stage, the active one in its LED color (lifted a little when too dark to see)
         pw, ph, gap = px(10), max(2, px(4)), px(4)
         x1 = w - px(14)
-        x0 = x1 - len(stages) * pw - (len(stages) - 1) * gap
+        x0 = self.pips_left = x1 - len(stages) * pw - (len(stages) - 1) * gap
         for k, (idx, col) in enumerate(stages):
             px0 = x0 + k * (pw + gap)
-            fill = _hex(col) if idx == stage else theme.BORDER_STRONG
+            fill = readable(_hex(col), theme.SURFACE) if idx == stage else theme.BORDER_STRONG
+            if idx == stage:
+                self.active_pip = fill
             pip = ui.rrect(pw, ph, ph / 2, fill, theme.SURFACE)
             self._images.append(pip)
             c.create_image(px0, px(42), image=pip, anchor="w")

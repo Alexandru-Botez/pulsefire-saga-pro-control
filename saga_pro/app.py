@@ -33,6 +33,7 @@ from .device.hid_win32 import DeviceNotFoundError, HidError, LightingState, Link
 from .lighting import (LightingConfig, Preset, color_at, frames_for, load_config, loop_seconds,
                       save_config)
 from .ui.dpi_overlay import DpiOverlay
+from .ui.screens import fit, work_area_at_pointer
 from .ui.battery_page import BatteryPage
 from .ui.lighting_page import PREVIEW_IMAGE_HEIGHT, LightingPage
 from .ui.performance_page import DEFAULT_COLORS, DEFAULT_DPIS, PerformancePage, StageChip
@@ -418,9 +419,9 @@ class SagaProApp:
         self.root.update_idletasks()
         w = self.root.winfo_reqwidth()
         h = self.root.winfo_reqheight()
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
-        self.root.geometry(f"+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2)}")
+        left, top, right, bottom = work_area_at_pointer(self.root)     # the monitor the pointer is on
+        x, y = fit(left + (right - left - w) // 2, top + (bottom - top - h) // 2, w, h, (left, top, right, bottom))
+        self.root.geometry(f"+{x}+{y}")
 
     def _build_ui(self) -> None:
         """Sidebar on the left; on the right the selected page and the status line under it."""
@@ -1237,6 +1238,11 @@ class SagaProApp:
             self.dpi_overlay.hide()
         self._set_status("DPI changes show on screen." if on else "DPI changes no longer show on screen.",
                          kind="ok")
+        if on:                             # a preview: this is what it looks like, and where
+            with self.state_lock:
+                table = self.dpi_table
+            if table is not None:
+                self._show_dpi_overlay(table.active_stage)
 
     # ---- double-click filter ----------------------------------------------------------
 

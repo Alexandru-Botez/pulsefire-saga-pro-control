@@ -171,7 +171,7 @@ def is_reply_for(report: bytes, cmd: Tuple[int, int]) -> bool:
 
 def clamp_dpi(dpi: int) -> int:
     dpi = max(DPI_MIN, min(DPI_MAX, int(dpi)))
-    return round(dpi / DPI_STEP) * DPI_STEP
+    return (dpi + DPI_STEP // 2) // DPI_STEP * DPI_STEP          # half way goes up: 825 -> 850
 
 
 def dpi_to_code(dpi: int) -> int:

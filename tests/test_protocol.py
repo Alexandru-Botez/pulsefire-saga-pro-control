@@ -45,6 +45,8 @@ class DpiTests(unittest.TestCase):
         self.assertEqual(P.clamp_dpi(10), P.DPI_MIN)
         self.assertEqual(P.clamp_dpi(99999), P.DPI_MAX)
         self.assertEqual(P.clamp_dpi(1620), 1600)                  # rounded to steps of 50
+        self.assertEqual(P.clamp_dpi(825), 850)                    # half way: up (also 875 -> 900)
+        self.assertEqual(P.clamp_dpi(875), 900)
         for dpi in range(P.DPI_MIN, P.DPI_MAX + 1, P.DPI_STEP):
             self.assertEqual(P.code_to_dpi(P.dpi_to_code(dpi)), dpi)
 

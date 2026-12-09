@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import tkinter as tk
+import types
 import traceback
 import unittest
 from unittest import mock
@@ -336,6 +337,21 @@ class LightingPageTests(unittest.TestCase):
         self.assertEqual(self.page._tips["apply"], "Nothing to apply")
 
     # ---- color picker ----------------------------------------------------------------
+    def test_picker_hex_field_turns_red_while_it_cannot_be_a_color(self):
+        self.select("Crimson")
+        pop = self.open_picker()
+        for text, bad in (("#E31", False), ("#GG0000", True), ("#E3183700", True), ("#e31837", False)):
+            pop.hex_var.set(text)
+            pop._on_typing(types.SimpleNamespace(keysym="x"))
+            self.assertEqual(pop.hex_invalid, bad, text)
+        pop.hex_var.set("zz")
+        pop._on_typing(types.SimpleNamespace(keysym="z"))
+        pop._commit_entry()                                   # leaving the field: the color comes back
+        self.assertFalse(pop.hex_invalid)
+        self.assertEqual(pop.hex_var.get(), pop.color)
+        pop.close(keep=True)
+        pump(self.root)
+
     def test_picker_ring_stays_whole_and_the_color_before_comes_back(self):
         self.select("Crimson")
         before = self.cfg.active.colors[0].upper()
@@ -914,6 +930,8 @@ class AppTests(unittest.TestCase):
         app.dpi_overlay_var.set(True)                                 # the switch in the window
         app._on_dpi_overlay_switch()
         self.assertTrue(app.settings.get("dpi_overlay"))
+        self.assertTrue(app.dpi_overlay.visible)                      # a preview as it comes on
+        self.assertEqual(app.dpi_overlay.shown[0], app.dpi_table.active_stage)
         self.assertIsNotNone(A.WindowsTrayIcon.call_args.kwargs.get("on_toggle_dpi_overlay"))
 
     # ---- diagnostics log and self-repairs ----

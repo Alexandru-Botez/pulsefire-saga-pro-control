@@ -15,6 +15,7 @@ import tkinter as tk
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import theme
+from .screens import screen_box, work_area
 from .gfx import Image, coverage, hex_to_rgb, rgb_to_hex, sd_circle, sd_round_rect, sd_subtract
 from ..lighting import QUICK_COLORS
 from .widgets import WHITE, Button, Ui, cancel_after, make_label
@@ -87,33 +88,6 @@ def _hue_bar(w: int, h: int) -> Tuple[int, int, int, int]:
             i = (y * w + x) * 4
             out[i:i + 4] = bytes((*cols[x], int(round(a * 255))))
     return w, h, bytes(out), 4
-
-
-def work_area(x: int, y: int, fallback: Box) -> Box:
-    """Usable area (without the taskbar) of the monitor that holds the point (x, y), so the
-    panel opens on the screen the window is on, not always on the main one."""
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class MONITORINFO(ctypes.Structure):
-            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
-                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
-
-        user32 = ctypes.windll.user32
-        user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
-        user32.MonitorFromPoint.restype = wintypes.HANDLE
-        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
-        user32.GetMonitorInfoW.restype = wintypes.BOOL
-        mon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)     # MONITOR_DEFAULTTONEAREST
-        info = MONITORINFO()
-        info.cbSize = ctypes.sizeof(info)
-        if mon and user32.GetMonitorInfoW(mon, ctypes.byref(info)):
-            r = info.rcWork
-            return r.left, r.top, r.right, r.bottom
-    except (AttributeError, OSError, ValueError):     # not Windows
-        pass
-    return fallback
 
 
 # --------------------------------------------------------------------------- the panel
@@ -237,6 +211,7 @@ class ColorPopover:
         self.field.create_window(px(9), fh // 2, window=self.entry, anchor="w", width=fw - px(16))
         self.field.bind("<Button-1>", lambda e: self.entry.focus_set())
         self._field_focus = False
+        self.hex_invalid = False                    # what is typed can't be a color (red outline)
         self._paint_field()
         self.entry.bind("<KeyRelease>", self._on_typing)
         self.entry.bind("<FocusIn>", lambda e: self._set_field_focus(True), add="+")
@@ -311,13 +286,23 @@ class ColorPopover:
         if self.changed and e.x < self.ui.px(self.SWATCH_W) / 2:
             self.set_color(self.original, final=True)          # back to the color before
 
+    def _check_hex(self) -> None:
+        """Red outline while the text can't become a color: a letter past F, or too many digits
+        (a code still being typed, like #E31, stays as it is)."""
+        t = self.hex_var.get().strip()
+        t = t[1:] if t.startswith("#") else t
+        bad = len(t) > 6 or any(ch not in "0123456789abcdefABCDEF" for ch in t)
+        if bad != self.hex_invalid:
+            self.hex_invalid = bad
+            self._paint_field()
+
     def _set_field_focus(self, focus: bool) -> None:
         self._field_focus = focus
         self._paint_field()
 
     def _paint_field(self) -> None:
         px = self.ui.px
-        border = theme.FOCUS if self._field_focus else theme.BORDER_STRONG
+        border = theme.DANGER if self.hex_invalid else (theme.FOCUS if self._field_focus else theme.BORDER_STRONG)
         self._field_photo = self.ui.rrect(px(self.FIELD_W), px(self.ROW_H), px(6), theme.FIELD, self.PANEL, border,
                                           max(1, px(1)))
         self.field.itemconfigure(self._field_bg, image=self._field_photo)
@@ -348,8 +333,7 @@ class ColorPopover:
         top = self.top
         top.update_idletasks()
         w, h = top.winfo_reqwidth(), top.winfo_reqheight()
-        left, top_y, right, bottom = work_area(anchor[0], anchor[3], (0, 0, top.winfo_screenwidth(),
-                                                                      top.winfo_screenheight()))
+        left, top_y, right, bottom = work_area(anchor[0], anchor[3], screen_box(top))
         gap = self.ui.px(8)
         x = anchor[0]
         y = anchor[3] + gap
@@ -425,6 +409,7 @@ class ColorPopover:
     def _on_typing(self, e: tk.Event) -> None:
         if e.keysym in ("Return", "KP_Enter", "Escape"):
             return
+        self._check_hex()
         c = normalize_hex(self.hex_var.get())
         if c is not None and len(self.hex_var.get().strip().lstrip("#")) == 6 and c != self.color:
             self._set_from_entry(c, final=False)
@@ -435,6 +420,7 @@ class ColorPopover:
         c = normalize_hex(self.hex_var.get())
         if c is None:
             self.hex_var.set(self.color)            # not a color: put the current one back
+            self._check_hex()
         elif c != self.color:
             self._set_from_entry(c, final=True)
 

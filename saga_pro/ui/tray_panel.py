@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, List, Optional
 
 from . import icons, theme
 from ..device.protocol import SUPPORTED_POLLING_RATES, ChargeStatus
-from .dpi_overlay import work_area_at_pointer
 from .gfx import readable, rgb_to_hex
+from .screens import work_area_at_pointer
 from .widgets import Button, CellBar, Segmented, StatusChip, Toggle, Tooltip, Ui, cancel_after, led_image, make_label
 from .sidebar import connection_glyph, short_connection
 

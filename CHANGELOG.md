@@ -7,37 +7,34 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ## [Unreleased]
 
+## [2.1] - 2026-12-09
+
 ### Added
-- **Unsaved changes**: when Performance or Lighting holds changes the mouse does not have, the status bar says so (instead of "Synced"), a **Reset** button next to Apply now puts back what the mouse has, and the page's tab gets an amber dot while you are on another page.
-- **Tray panel, status line**: after a change in the panel its last line says *Saving...*, then *Saved to the mouse* or what went wrong (say, the mouse is asleep). While the mouse can't be reached, the DPI stages, polling rate and Lights switch are dimmed and do nothing.
-- **Click a marker on the DPI scale** to make that stage the active one (dragging still changes its DPI; Enter does it from the keyboard).
-- **Preset list scrollbar**: a thin bar on the right when there are more presets than fit.
-- **Color picker, before and after**: once the color changes, the swatch shows the color before next to the new one; a click on the one before goes back to it.
-- **Battery, Health**: pointing at the "Same settings" line shows the week or month and its drain. The line is drawn smooth and its color says where it goes: green down, blue level, amber up.
-- **Battery, Charges**: all the recorded charges, three at a time: the wheel or ‹ › go back through them ("4–6 of 8").
-- **Sidebar**: a click on the Battery or DPI tile opens its page; pointing at a page shows its shortcut (Ctrl+1 to Ctrl+4).
-- **Keyboard**: the effect tiles and the preset list can be reached with Tab. Arrows pick an effect or a preset, F2 renames a preset, Delete asks to delete it (Enter confirms). Switches turn with Enter as well as Space.
+- **Unsaved changes**: when Performance or Lighting has changes the mouse doesn't have yet, the status bar says so, a **Reset** button puts back what the mouse has, and the page's tab gets an amber dot.
+- **Tray panel status**: after a change, its last line says *Saving...*, then *Saved to the mouse* or what went wrong. While the mouse can't be reached, its controls are dimmed.
+- **Click a marker on the DPI scale** to make that stage active (dragging still changes its DPI).
+- **Color picker**: the swatch shows the color before next to the new one; click the one before to go back to it. The hex field turns red while what you type can't be a color.
+- **Battery**: point at the Health line to read each week's drain; its color says where it is going (green down, blue level, amber up). Charges shows every charge, three at a time (wheel or ‹ ›).
+- **Sidebar**: click the Battery or DPI tile to open its page; point at a page to see its shortcut (Ctrl+1 to Ctrl+4).
+- **DPI indicator preview**: switching "Show DPI on screen" on shows it at once for a moment.
+- **A typed DPI that had to change says so** (825 → 850): a short amber outline and a note with the range, 200 to 26,000 in steps of 50.
+- **Keyboard**: Tab reaches the effect tiles and the preset list; arrows pick, F2 renames, Delete deletes. Switches also turn with Enter.
+- A scrollbar on the preset list when it is longer than the box.
 
 ### Changed
-- **Deleting a preset** asks in its row ("Delete?" with Cancel and Delete, Esc or 4 seconds cancel) instead of a Windows dialog.
-- **Easier to read**: the DPI scale's numbers, a stage that is off, the days to come under the battery chart and "Esc to undo" in the color picker are brighter (at least 4.5:1 contrast).
-- **One focus ring**: the outline that shows where the keyboard is now looks the same on every control (it was red on sliders and number fields and nearly invisible on choices).
-- **Animation effects off in Windows**: switches move at once and the on-screen DPI appears and goes without fading.
-- The tray panel's last line now says the lights are saved to the mouse too.
-- Settings: the line under "Show DPI changes on screen" is gone (the same words show when pointing at the title, like the other settings).
-- **Active stage outline**: a dark LED color (like pure blue) is drawn lighter around the active card and in the tray panel, so it stands out; the mouse keeps the real color.
-- **Color picker**: the ring that marks the color is whole in the corners of the shade square (it was cut off for pure colors), and the hex code is in a rounded field like the DPI fields.
-- **Battery, 1 year**: a › at the end of the rows that open on a click.
-- **Settings**: "Notify when fully charged" is a row of its own with its switch on the right like the others; an (i) after a title says it explains itself when pointed at; the on-screen DPI switch has the same name everywhere ("Show DPI on screen"), the tray menu included.
-- **Two colors**: one click on color 1 or 2 opens its picker (it took two).
-- **Lights off**: the preview says you can still edit presets, then switch Lights on (it said to switch them on first).
-- **One icon family**: the pencil, cross and plus on the Lighting page and the status line's icons are drawn like the rest of the app's icons instead of coming from a Windows font.
-- The Lighting preview band is a little shorter, so the Speed slider has room under it.
-- Settings: each option has its icon on the left. The Performance page no longer has its own "Show the DPI on screen" switch: it is in Settings and in the tray panel.
+- **Deleting a preset** asks in its row instead of a Windows dialog.
+- **Easier to read**: dim texts are brighter (at least 4.5:1), the keyboard focus ring is the same on every control, and a dark LED color (like pure blue) is drawn lighter where it marks the active stage.
+- **Settings**: an icon for each option; "Notify when fully charged" is a row of its own; an (i) marks titles that explain themselves when pointed at. The on-screen DPI switch is called "Show DPI on screen" everywhere, and is no longer repeated on the Performance page.
+- **Two or more monitors**: tooltips, menus and the window open on the right monitor.
+- **DPI indicator**: wider, so 26,000 DPI and five stages fit.
+- **Windows animations off**: switches and the DPI indicator no longer animate.
+- **One icon family**: Lighting's pencil, cross and plus and the status icons match the rest of the app.
+- **Two colors**: one click on color 1 or 2 opens its picker.
+- A typed DPI half way between two steps goes up (825 → 850).
 
 ### Fixed
-
-- Choosing the first or last option of a row of choices (polling rate, battery range...) no longer hides the frame's edge for a moment: the sliding selection stops at it.
+- The color picker's ring was cut off in the corners for pure colors.
+- Choosing the first or last option of a row of choices made the frame's edge disappear for a moment.
 
 ## [2.0] - 2026-12-09
 
@@ -150,7 +147,8 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.0...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.1...HEAD
+[2.1]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.0...v2.1
 [2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.5...v2.0
 [1.5]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4...v1.5
 [1.4]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.3...v1.4

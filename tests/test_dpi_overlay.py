@@ -50,6 +50,18 @@ class OverlayTests(unittest.TestCase):
         for flag in (self.O.WS_EX_NOACTIVATE, self.O.WS_EX_TRANSPARENT, self.O.WS_EX_TOOLWINDOW):
             self.assertTrue(ex & flag, hex(flag))
 
+    def test_five_digits_and_five_stages_fit_and_a_dark_color_shows(self):
+        from saga_pro.ui import theme
+        from saga_pro.ui.gfx import contrast
+        five = [(k, (0, 0, 255)) for k in range(5)]
+        self.overlay.show(4, 26000, (0, 0, 255), five)
+        px = self.overlay.ui.px
+        self.assertLessEqual(self.overlay.text_right, px(self.O.WIDTH) - px(14))   # "26,000 DPI" inside
+        self.assertLess(self.overlay.stage_right + px(8), self.overlay.pips_left)  # "Stage 5" clear of the pips
+        self.assertGreaterEqual(contrast(self.overlay.active_pip, theme.SURFACE), 3.0)   # pure blue lifted
+        self.overlay.show(0, 800, (255, 0, 0), STAGES)
+        self.assertEqual(self.overlay.active_pip, "#FF0000")          # a bright one as it is
+
     def test_fades_out_by_itself(self):
         self.overlay.show(1, 800, (0, 0, 255), STAGES)
         self.assertTrue(self.overlay.visible)

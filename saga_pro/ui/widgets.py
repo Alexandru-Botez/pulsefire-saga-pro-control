@@ -15,6 +15,7 @@ from collections import OrderedDict
 from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
 
 from . import fonts, motion, theme
+from .screens import fit, screen_box, work_area
 from .gfx import (
     Image,
     mix,
@@ -601,12 +602,14 @@ class Tooltip:
                  wraplength=px(self.width), padx=px(10), pady=px(7)).pack(side="left")
         tip.update_idletasks()
         w, h = tip.winfo_reqwidth(), tip.winfo_reqheight()
-        x = self.widget.winfo_rootx() + (self.widget.winfo_width() - w) // 2
-        y = self.widget.winfo_rooty() + self.widget.winfo_height() + px(6)
-        sw, sh = self.widget.winfo_screenwidth(), self.widget.winfo_screenheight()
-        if y + h > sh:                                   # no room below: show it above
-            y = self.widget.winfo_rooty() - h - px(6)
-        tip.geometry(f"+{max(0, min(x, sw - w))}+{max(0, y)}")
+        wx, wy = self.widget.winfo_rootx(), self.widget.winfo_rooty()
+        x = wx + (self.widget.winfo_width() - w) // 2
+        y = wy + self.widget.winfo_height() + px(6)
+        area = work_area(wx + self.widget.winfo_width() // 2, wy, screen_box(self.widget))   # its monitor
+        if y + h > area[3]:                              # no room below: show it above
+            y = wy - h - px(6)
+        x, y = fit(x, y, w, h, area)
+        tip.geometry(f"+{x}+{y}")
         self._tip = tip
 
     def hide(self, _e=None) -> None:
@@ -681,10 +684,8 @@ class ContextMenu:
             self._rows.append((y, icon, text, 0))
             y += px(self.ROW_H)
         self._select(0)
-        sw, sh = top.winfo_screenwidth(), top.winfo_screenheight()
-        x = max(0, min(x_root, sw - w))
-        y = max(0, min(y_root, sh - h))
-        top.geometry(f"{w}x{h}+{x}+{y - px(4)}")
+        x, y = fit(x_root, y_root - px(4), w, h, work_area(x_root, y_root, screen_box(top)))   # its monitor
+        top.geometry(f"{w}x{h}+{x}+{y}")
         cv.bind("<Motion>", self._on_motion)
         cv.bind("<ButtonRelease-1>", self._on_click)
         top.bind("<ButtonPress>", self._on_press)
@@ -1289,7 +1290,10 @@ class Slider(LogSlider):
 # --------------------------------------------------------------------------- numeric field
 
 class NumberField(tk.Canvas):
-    """Inset entry for whole numbers (wheel / arrow keys step it)."""
+    """Inset entry for whole numbers (wheel / arrow keys step it). `flash()` lights its outline
+    for a moment, when what was typed had to be changed."""
+
+    FLASH_MS = 900
 
     def __init__(self, parent: tk.Misc, ui: Ui, variable: tk.StringVar, on_commit: Callable[[], None],
                  on_step: Callable[[int], None], width: int = 64, height: int = 26,
@@ -1300,6 +1304,8 @@ class NumberField(tk.Canvas):
         self._border = theme.BORDER_STRONG
         self._focus = False
         self._fg = theme.TEXT
+        self.flashing: Optional[str] = None           # the outline's color while it flashes
+        self._flash_job: Optional[str] = None
         self._img = self.create_image(0, 0, anchor="nw")
         vcmd = (self.register(lambda p: p == "" or (p.isdigit() and len(p) <= max_chars)), "%P")
         self.entry = tk.Entry(self, textvariable=variable, font=ui.font("field"), justify="right", bd=0,
@@ -1323,8 +1329,19 @@ class NumberField(tk.Canvas):
         self._focus = focus
         self._paint()
 
+    def flash(self, color: str = theme.WARNING) -> None:
+        cancel_after(self, self._flash_job)
+        self.flashing = color
+        self._paint()
+        self._flash_job = self.after(self.FLASH_MS, self._end_flash)
+
+    def _end_flash(self) -> None:
+        self._flash_job = None
+        self.flashing = None
+        self._paint()
+
     def _paint(self) -> None:
-        border = theme.FOCUS if self._focus else self._border
+        border = self.flashing or (theme.FOCUS if self._focus else self._border)
         img = self.ui.rrect(self._cw, self._ch, self.ui.px(4), theme.FIELD, None, border, max(1, self.ui.px(1)))
         self.itemconfigure(self._img, image=img)
         self.entry.configure(fg=self._fg)

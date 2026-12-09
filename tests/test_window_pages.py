@@ -255,6 +255,27 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(app.active_stage_var.get(), 3)
         self.assertEqual(page.hero_stage.cget("text"), "DPI · Stage 4 of 5")
 
+    def test_a_typed_dpi_that_is_changed_says_why(self):
+        from saga_pro.ui import performance_page as PP, theme
+        app = self.start(FakeMouse())
+        chip = app.stage_rows[1]
+        chip.dpi_text.set("825")                                     # not a step of 50
+        chip._on_field_commit()
+        self.assertEqual(chip.dpi, 850)
+        self.assertEqual(chip.field.flashing, theme.WARNING)         # an amber outline for a moment
+        self.assertIn("825 DPI → 850", app.status_text.cget("text"))
+        self.assertIn("steps of 50", app.status_text.cget("text"))
+        chip.field._end_flash()
+        chip.dpi_text.set("30000")                                   # over the top
+        chip._on_field_commit()
+        self.assertEqual(chip.dpi, 26000)
+        self.assertIn("30,000 DPI → 26,000", app.status_text.cget("text"))
+        chip.field._end_flash()
+        chip.dpi_text.set("1600")                                    # a good value: nothing to say
+        chip._on_field_commit()
+        self.assertIsNone(chip.field.flashing)
+        self.assertEqual(PP.DPI_RANGE_HINT, "200–26,000 in steps of 50 · wheel or ↑/↓ to step it")
+
     def test_stage_menu_and_its_shortcuts(self):
         app = self.start(FakeMouse())
         chip = app.stage_rows[2]

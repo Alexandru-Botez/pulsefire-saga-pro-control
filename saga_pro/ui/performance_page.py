@@ -13,7 +13,7 @@ import tkinter as tk
 from typing import TYPE_CHECKING, List, Tuple
 
 from . import icons, motion, theme
-from ..device.protocol import DPI_STEP, MAX_STAGES, SUPPORTED_POLLING_RATES, DpiStage, clamp_dpi
+from ..device.protocol import DPI_MAX, DPI_MIN, DPI_STEP, MAX_STAGES, SUPPORTED_POLLING_RATES, DpiStage, clamp_dpi
 from .color_picker import open_color_popover
 from .dpi_scale import DpiScale
 from .gfx import hex_to_rgb, readable, rgb_to_hex
@@ -42,6 +42,9 @@ def page_title(parent: tk.Misc, ui: Ui, text: str) -> Tuple[tk.Frame, tk.Frame]:
     right = tk.Frame(row, bg=theme.BG)
     right.pack(side="right")
     return row, right
+
+
+DPI_RANGE_HINT = f"{DPI_MIN:,}–{DPI_MAX:,} in steps of {DPI_STEP} · wheel or ↑/↓ to step it"
 
 
 class StageChip:
@@ -80,6 +83,7 @@ class StageChip:
         self.switch = Toggle(cv, ui, self.enabled_var, self._on_enable_toggle)
         cv.create_window(self.w - px(10), px(49), window=self.switch, anchor="e")
         Tooltip(self.dot, ui, lambda: f"Stage {self.index + 1} LED color · click to change")
+        Tooltip(self.field.entry, ui, lambda: DPI_RANGE_HINT)
         Tooltip(self.switch, ui, lambda: "Stage on: the DPI button on the mouse goes through it. "
                                          "Off: skipped.")
         cv.bind("<Button-1>", lambda e: (cv.focus_set(), self._pick_active()))
@@ -164,9 +168,15 @@ class StageChip:
 
     def _on_field_commit(self) -> None:
         try:
-            value = clamp_dpi(int(self.dpi_text.get()))
+            typed = int(self.dpi_text.get())
         except ValueError:
-            value = self.dpi
+            typed = value = self.dpi
+        else:
+            value = clamp_dpi(typed)
+        if value != typed:                 # rounded or out of range: say so, not silently
+            self.field.flash()
+            self.app._set_status(f"{typed:,} DPI → {value:,}: the sensor goes from {DPI_MIN:,} to {DPI_MAX:,} "
+                                 f"in steps of {DPI_STEP}", kind="warn")
         self.set_dpi(value)
 
     def _on_field_step(self, steps: int) -> None:
