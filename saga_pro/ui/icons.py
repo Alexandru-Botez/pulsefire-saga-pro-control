@@ -495,6 +495,17 @@ def power_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     return _finish(p, dot)
 
 
+def lock_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A padlock: built in, nothing to change (an effect's own colors)."""
+    p = _pen(size, color)
+    p.box(5, 11, 19, 20.5, 2)
+    p.arc(12, 8, 4.5, 180, 360)
+    p.line((7.5, 8), (7.5, 11))
+    p.line((16.5, 8), (16.5, 11))
+    p.line((12, 14.5), (12, 16.5))
+    return _finish(p, dot)
+
+
 for _g in (gauge_glyph, bulb_glyph, battery_line_glyph, sliders_line_glyph):
     _g.motion = "hold"          # type: ignore[attr-defined]
 refresh_glyph.motion = "loop"   # type: ignore[attr-defined]

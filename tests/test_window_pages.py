@@ -193,6 +193,24 @@ class WindowPagesTests(unittest.TestCase):
             self.assertIn(tile.sub, [o[:len(tile.sub)] for o in options])
             self.assertLessEqual(app.ui.measure(tile.sub, "label"), tile._room)
 
+    def test_lighting_editor_fits_and_says_when_colors_are_built_in(self):
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        app.select_page(A.PAGE_LIGHTING)
+        pump(app.root, 0.3)
+        page = app.lighting_page
+        for key in ("solid", "alternating", "wave", "spectrum", "confetti", "sunrise"):
+            page._on_effect(key)
+            pump(app.root, 0.1)
+            slider = page.speed_slider
+            self.assertEqual(slider.winfo_height(), slider.winfo_reqheight(), key)      # not cut off
+            self.assertLessEqual(slider.winfo_y() + slider.winfo_height(), page.right_box.winfo_height(), key)
+            texts = [page.colors.itemcget(i, "text") for i in page.colors.find_all()
+                     if page.colors.type(i) == "text"]
+            built_in = key in ("spectrum", "confetti", "sunrise")
+            self.assertEqual("Built in" in texts, built_in, key)
+        app.hide_window()
+
     def test_scale_and_chips_edit_the_same_stage(self):
         app = self.start(FakeMouse())
         page = app.performance_page

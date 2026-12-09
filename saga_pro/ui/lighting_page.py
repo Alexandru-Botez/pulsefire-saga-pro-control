@@ -16,7 +16,7 @@ from tkinter import messagebox
 from typing import Callable, List, Optional, Sequence, Tuple
 
 from . import theme
-from .gfx import Image, hex_to_rgb, rgb_to_hex, sd_circle, sd_subtract
+from .gfx import Image, hex_to_rgb, mix, rgb_to_hex, sd_circle, sd_subtract
 from ..lighting import (
     EFFECTS,
     MAX_STOPS,
@@ -249,13 +249,24 @@ class ColorEditor(tk.Canvas):
             self.create_text(0, self._height - px(2), anchor="sw", font=ui.font("tiny"), fill=theme.MUTED,
                              text="Click the bar to add · click a color to edit · drag to move · right-click to remove")
         else:
+            # Built-in colors: the effect's real colors, dimmed, under a lock: there but not editable
+            bh = px(28)
+            y0 = (self._height - bh) // 2
             n = self._width
-            cols = [color_at(p, i / n) for i in range(0, n, 2)]
-            strip = strip_photo(self, cols, n, px(14))
+            cols = [mix(theme.SURFACE, color_at(p, i / n), 0.38) for i in range(n)]
+            strip = strip_photo(self, cols, n, bh)
             self._imgs.append(strip)
-            self.create_image(0, px(8), image=strip, anchor="nw")
-            self.create_text(0, self._height - px(4), anchor="sw", font=ui.font("tiny"), fill=theme.MUTED,
-                             text="This effect uses its own colors.")
+            self.create_image(0, y0, image=strip, anchor="nw")
+            self.create_rectangle(0, y0, n - 1, y0 + bh - 1, outline=theme.BORDER_STRONG, width=1)
+            label = "Built in"
+            gw, gap = px(14), px(6)
+            tw = ui.measure(label, "small")
+            x = (n - (gw + gap + tw)) / 2
+            cy = y0 + bh / 2
+            lock = ui.glyph(icons.lock_glyph, 14, theme.TEXT)
+            self._imgs.append(lock)
+            self.create_image(x, cy, image=lock, anchor="w")
+            self.create_text(x + gw + gap, cy, anchor="w", font=ui.font("small"), fill=theme.TEXT, text=label)
 
     def _draw_well(self, x: int, cy: int, w: int, color: str, selected: bool, hover: bool, show_hex: bool,
                    tag: str, number: Optional[int]) -> None:
@@ -758,11 +769,12 @@ class LightingPage:
         self._mouse_photo = mouse_photo
 
         editor = self.right_box
-        make_label(editor, ui, "Effect", "label", theme.MUTED, theme.SURFACE).pack(anchor="w", pady=(px(12), 0))
+        # (the spacing is tight: the speed slider has to fit in the panel's height)
+        make_label(editor, ui, "Effect", "label", theme.MUTED, theme.SURFACE).pack(anchor="w", pady=(px(8), 0))
         self.tiles = EffectTiles(editor, ui, inner_r, self._on_effect)
         self.tiles.pack(anchor="w", pady=(px(6), 0))
         chdr = tk.Frame(editor, bg=theme.SURFACE, height=px(20), width=px(inner_r))
-        chdr.pack(fill="x", pady=(px(10), px(4)))
+        chdr.pack(fill="x", pady=(px(8), px(2)))
         chdr.pack_propagate(False)
         make_label(chdr, ui, "Colors", "label", theme.MUTED, theme.SURFACE).pack(side="left")
         self.smooth_var = tk.BooleanVar(value=True)
@@ -776,13 +788,13 @@ class LightingPage:
                                   on_recents=lambda: self.ctl.lighting_changed("recents"))
         self.colors.pack(anchor="w")
         shdr = tk.Frame(editor, bg=theme.SURFACE)
-        shdr.pack(fill="x", pady=(px(8), 0))
+        shdr.pack(fill="x", pady=(px(6), 0))
         self.speed_title = make_label(shdr, ui, "Speed", "label", theme.MUTED, theme.SURFACE)
         self.speed_title.pack(side="left")
         self.speed_label = make_label(shdr, ui, "", "mono", theme.TEXT, theme.SURFACE)
         self.speed_label.pack(side="right")
         self.speed_slider = Slider(editor, ui, SPEED_MIN, SPEED_MAX, 1, 50, self._on_speed, width=inner_r)
-        self.speed_slider.pack(anchor="w", pady=(px(4), 0))
+        self.speed_slider.pack(anchor="w", pady=(px(2), 0))
         self.load_active()
 
     # ---- state -----------------------------------------------------------------------

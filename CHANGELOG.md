@@ -6,6 +6,12 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **Lighting, effects with their own colors** (Spectrum, Confetti, Sunrise): instead of a bright color bar that looked editable, the Colors area shows the effect's colors dimmed, under a lock and *Built in*.
+
+### Fixed
+- **Lighting**: the speed slider's knob was cut off at the bottom of the panel.
+
 ## [1.4.1] - 2026-12-03
 
 ### Changed
