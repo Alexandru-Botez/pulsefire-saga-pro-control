@@ -144,7 +144,10 @@ class TweenTests(unittest.TestCase):
         self.assertEqual(texts, "3,200")
         for item in num.find_all():                 # every digit back on the line
             self.assertEqual(num.coords(item)[1], 0)
-        self.assertAlmostEqual(int(num.cget("width")), self.ui.measure("3,200", "hero"), delta=3)
+        # Digits in cells as wide as the widest digit (so they never jump), the comma as it is
+        digit = max(self.ui.measure(d, "hero") for d in "0123456789")
+        width = sum(digit if ch.isdigit() else self.ui.measure(ch, "hero") for ch in "3,200")
+        self.assertAlmostEqual(int(num.cget("width")), width, delta=3)
 
     def positions(self, num):
         return [(num.itemcget(i, "text"), num.coords(i)[0]) for i in sorted(num.find_all(),

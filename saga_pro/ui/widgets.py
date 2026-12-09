@@ -14,7 +14,7 @@ import tkinter.font as tkfont
 from collections import OrderedDict
 from typing import Callable, Dict, Hashable, List, Optional, Sequence, Tuple
 
-from . import motion, theme
+from . import fonts, motion, theme
 from .gfx import (
     Image,
     mix,
@@ -46,19 +46,23 @@ class Ui:
             self.scale = max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
         except tk.TclError:
             self.scale = 1.0
+        fonts.load()                       # Inter and JetBrains Mono, for this process only
         families = set(tkfont.families(root))
 
         def pick(*names: str) -> Optional[str]:
             return next((n for n in names if n in families), None)
 
-        self.family = pick("Segoe UI Variable Text", "Segoe UI", "Inter", "DejaVu Sans") or "TkDefaultFont"
-        self.family_display = pick("Segoe UI Variable Display", "Segoe UI", "Inter Display", "Inter") or self.family
+        self.family = pick("Inter", "Segoe UI Variable Text", "Segoe UI", "DejaVu Sans") or "TkDefaultFont"
+        self.family_display = pick("Inter", "Segoe UI Variable Display", "Segoe UI") or self.family
         self.icon_family = pick("Segoe Fluent Icons", "Segoe MDL2 Assets")
-        self.mono = pick("Consolas", "Cascadia Mono", "DejaVu Sans Mono", "Courier New") or "TkFixedFont"
-        light = pick("Segoe UI Variable Display Light", "Segoe UI Light", "Segoe UI Semilight")
-        semibold = pick("Segoe UI Variable Display Semib", "Segoe UI Semibold")
-        text_semibold = pick("Segoe UI Variable Text Semibold", "Segoe UI Variable Text Semibol",
-                             "Segoe UI Semibold")
+        self.mono = pick("JetBrains Mono", "Consolas", "Cascadia Mono", "DejaVu Sans Mono", "Courier New") or "TkFixedFont"
+        inter = self.family == "Inter"     # the weights go with the family: no Inter text with Segoe titles
+        light = pick("Inter Display Light") if inter else pick(
+            "Segoe UI Variable Display Light", "Segoe UI Light", "Segoe UI Semilight")
+        semibold = pick("Inter Display SemiBold") if inter else pick("Segoe UI Variable Display Semib",
+                                                                     "Segoe UI Semibold")
+        text_semibold = pick("Inter SemiBold") if inter else pick(
+            "Segoe UI Variable Text Semibold", "Segoe UI Variable Text Semibol", "Segoe UI Semibold")
         f, d, m = self.family, self.family_display, self.mono
 
         def lighter(size: int) -> tuple:
@@ -67,8 +71,9 @@ class Ui:
         def heavier(size: int) -> tuple:
             return (semibold, size) if semibold else (d, size, "bold")
 
-        # Words are in Segoe UI and in sentence case; Consolas is kept for numbers that line up
-        # (DPI fields, read-outs) and for keyboard shortcuts.
+        # Words are in Inter and in sentence case (Inter Display for the big numbers and titles);
+        # JetBrains Mono is kept for numbers that line up (DPI fields, read-outs) and for
+        # keyboard shortcuts. Segoe UI and Consolas if the app's fonts cannot be loaded.
         self.fonts = {
             "title": heavier(10),          # device name
             "label": (f, 9),               # section labels, small read-out lines
