@@ -472,7 +472,7 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(app.battery_page.drain_bars, [])
 
     def test_settings_page_texts(self):
-        """Only the DPI indicator has a line under it; the filter and the log explain themselves
+        """No lines under the titles: the DPI indicator, the filter and the log explain themselves
         when pointed at; the version is under the card."""
         app = self.start(FakeMouse())
         page = app.settings_page
@@ -489,9 +489,8 @@ class WindowPagesTests(unittest.TestCase):
             self.assertIn(title, texts)
         self.assertNotIn("Battery notifications", texts)
         for gone in ("Start minimized", "the level on the right", "worn switch", "What the app did",
-                     "Pulsefire Saga Pro Control"):
+                     "Pulsefire Saga Pro Control", "new DPI"):
             self.assertFalse([t for t in texts if gone in t], gone)
-        self.assertIn("Show the new DPI", " ".join(texts))
         self.assertIn("worn switch", page.filter_tip)
         self.assertIn("errors", page.log_tip)
         self.assertEqual(page.version_label.master, page.frame)

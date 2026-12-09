@@ -18,6 +18,11 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **One focus ring**: the outline that shows where the keyboard is now looks the same on every control (it was red on sliders and number fields and nearly invisible on choices).
 - **Animation effects off in Windows**: switches move at once and the on-screen DPI appears and goes without fading.
 - The tray panel's last line now says the lights are saved to the mouse too.
+- Settings: the line under "Show DPI changes on screen" is gone (the same words show when pointing at the title, like the other settings).
+
+### Fixed
+
+- Choosing the first or last option of a row of choices (polling rate, battery range...) no longer hides the frame's edge for a moment: the sliding selection stops at it.
 
 ## [2.0] - 2026-12-09
 

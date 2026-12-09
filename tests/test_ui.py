@@ -464,6 +464,13 @@ class LightingPageTests(unittest.TestCase):
         seg._step(1)
         self.assertEqual((rate.get(), calls[-1]), (2, 2))
         pump(self.root)
+        # the spring's overshoot stops at the frame: the selection never covers its edge
+        for x in (-50.0, seg._x(1) + 50):
+            seg._place(x)
+            self.assertGreaterEqual(seg.coords(seg._pill)[0], seg._x(0))
+            self.assertLessEqual(seg.coords(seg._pill)[0], seg._x(1))
+        seg._place(seg._x(0) + 3)                                   # in between: as it is
+        self.assertEqual(seg.coords(seg._pill)[0], seg._x(0) + 3)
 
     def test_readable_text_and_one_focus_ring(self):
         def lum(h):

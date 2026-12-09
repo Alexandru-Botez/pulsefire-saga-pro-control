@@ -41,7 +41,7 @@ class SettingsPage:
         self._first = True
         self._row(body, "Start with Windows", toggle=(app.startup_var, app._on_startup_checkbox))
         self._row(body, "Show DPI changes on screen",
-                  "Show the new DPI at the bottom of the screen for a moment when the stage changes.",
+                  tip="Shows the new DPI at the bottom of the screen for a moment when the stage changes.",
                   toggle=(app.dpi_overlay_var, app._on_dpi_overlay_switch))
         self._battery_row(body)
         self.filter_tip = (f"For a worn switch that clicks twice when pressed once: a second click less than "

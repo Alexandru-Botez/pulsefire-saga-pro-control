@@ -920,6 +920,9 @@ class Segmented(tk.Canvas):
             self.coords(self._hover, -1000, self._pad)
 
     def _place(self, x: float) -> None:
+        # The spring goes a little past the new choice: never past the first or last one, where
+        # it would cover the frame (and the focus ring) for a moment
+        x = max(self._x(0), min(self._x(len(self._opts) - 1), x))
         self.coords(self._pill, x, self._pad)
         self.coords(self._bar, x, self._pad + self._bar_dy)
 
