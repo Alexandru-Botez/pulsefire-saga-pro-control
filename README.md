@@ -6,13 +6,16 @@
 A lightweight Windows replacement for HyperX NGENUITY, made for the **HyperX Pulsefire Saga Pro** (wired and 2.4 GHz). No dependencies beyond Python.
 
 ## Features
-- **DPI**: up to 5 stages (200–26,000), each with its own LED color.
+- **DPI**: up to 5 stages (200–26,000 in steps of 50), each with its own LED color, set on a scale or typed.
 - **Polling rate**: 125 to 4000 Hz.
-- **Lighting**: 7 effects, brightness and presets, previewed live on the mouse.
-- **Save to mouse**: settings stay in the mouse's memory, even with the app closed.
-- **Battery**: tray icon that fills with the charge, time left and time to full, level chart (7 days to a year, the year folded into rows of three months; point at it to read a time, click a row to open it) with a forecast to empty (or full), how much each lights setting uses, battery health (charge cycles, drain week by week and month by month), the last charges, notifications when low or full (Settings page and tray menu).
-- **On-screen DPI** when you press the mouse's DPI button.
+- **Lighting**: 7 effects, brightness, speed and presets, previewed live on the mouse; a color picker with hex codes and recent colors.
+- **Save to mouse**: settings stay in the mouse's memory, even with the app closed. Changes not saved yet are shown, and **Reset** puts back what the mouse has.
+- **Battery**: tray icon that fills with the charge, time left and time to full, level chart (7 days to a year, the year folded into rows of three months; point at it to read a time, click a row to open it) with a forecast to empty (or full), how much each lights setting uses, battery health (charge cycles, drain week by week and month by month), every recorded charge, notifications when low or full (Settings page and tray menu).
+- **Tray panel**: DPI stage, polling rate and lights in one click, with a line that says when they are saved.
+- **On-screen DPI** when you press the mouse's DPI button, on the monitor the pointer is on.
 - **Double-click filter** for a worn switch.
+- **Keyboard**: the pages' controls work from the keyboard (Tab, arrows, Enter, shortcuts).
+- **Follows Windows**: works on two or more monitors and turns its animations off when Windows' animation effects are off.
 - **Light**: about 55 MB of memory, no CPU while in the tray.
 
 ## Install
@@ -24,8 +27,8 @@ Requires Windows 10/11 and [Python 3.12+](https://www.python.org/downloads/windo
 Closing the window keeps the app in the tray; right-click the tray icon > **Exit** to quit. **Start with Windows** and the battery notifications are on the Settings page.
 
 ## Use
-- **Pages**: Performance, Lighting, Battery, Settings (`Ctrl+1`–`Ctrl+4`).
-- **DPI**: drag a stage's marker on the scale or type the value. Right-click a stage for its menu (make active, color, copy DPI, on/off).
+- **Pages**: Performance, Lighting, Battery, Settings (`Ctrl+1`–`Ctrl+4`). The Battery and DPI tiles in the sidebar open their pages too.
+- **DPI**: drag a stage's marker on the scale or type the value; click a marker to make that stage active. Right-click a stage for its menu (make active, color, copy DPI, on/off).
 - **Apply now** tries the changes; **Save to mouse** stores them on the mouse.
 - **Tray icon**: click for a quick panel, double-click for the window, right-click for the menu.
 
@@ -43,5 +46,3 @@ No mouse needed. GitHub Actions runs the tests on every push.
 
 **Release**: bump `saga_pro/version.py`, move the *Unreleased* notes in `CHANGELOG.md` to a dated section, commit, then `git tag vx.y` and `git push origin main vx.y` (versions are MAJOR.MINOR). The Release workflow checks, tests and publishes.
 
-## Credits
-Animations and line icons take cues from [ui-catalogue](https://github.com/Danil0v3s/ui-catalogue) examples by Noman, Peter Piekarczyk, Drawsgood, xavier, lochie, Ali Grids, rauno, Shiv and Sebastiano Guerriero, redrawn from scratch for Tk.

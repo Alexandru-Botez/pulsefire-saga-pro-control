@@ -80,7 +80,6 @@ class NavItem(tk.Canvas):
         self.bind("<Destroy>", lambda e: self._motion.cancel(), add="+")
         self.bind("<FocusIn>", lambda e: self._set(focus=True))
         self.bind("<FocusOut>", lambda e: self._set(focus=False))
-        self.tip = Tooltip(self, ui, lambda: f"{label} · Ctrl+{index + 1}")      # the page's shortcut
         self._paint()
 
     def _set(self, hover: Optional[bool] = None, focus: Optional[bool] = None) -> None:

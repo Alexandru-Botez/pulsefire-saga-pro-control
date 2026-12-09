@@ -155,14 +155,12 @@ class WindowPagesTests(unittest.TestCase):
         self.assertTrue(app.lighting_page._visible)
         app.select_page(A.PAGE_SETTINGS)
         self.assertFalse(app.lighting_page._visible)                 # the animation stops
-        # The Battery and DPI tiles open their pages; the pages' hints say their shortcut
+        # The Battery and DPI tiles open their pages
         click(app.sidebar.batt_tile, 20, 20)
         self.assertEqual(app.page_var.get(), A.PAGE_BATTERY)
         click(app.sidebar.dpi_tile, 20, 20)
         self.assertEqual(app.page_var.get(), A.PAGE_DASHBOARD)
         self.assertEqual(app.sidebar.batt_tile.cget("cursor"), "hand2")
-        self.assertEqual([item.tip.text() for item in app.sidebar.items],
-                         ["Performance · Ctrl+1", "Lighting · Ctrl+2", "Battery · Ctrl+3", "Settings · Ctrl+4"])
         app.hide_window()
 
     def test_sidebar_shows_the_mouse(self):

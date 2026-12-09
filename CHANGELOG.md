@@ -7,6 +7,9 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ## [Unreleased]
 
+### Changed
+- The pages in the sidebar no longer show a hint when pointed at (their shortcuts, Ctrl+1 to Ctrl+4, are in the README).
+
 ## [2.1] - 2026-12-09
 
 ### Added
