@@ -160,17 +160,26 @@ class BatteryEstimateTests(unittest.TestCase):
             self.feed.run(low, 100, 60, C)
         self.assertAlmostEqual(self.hist.charge_cycles(), 1.1, places=2)
 
-    def test_level_ranges_low_to_high(self):
+    def test_level_curve_low_to_high_by_column(self):
         self.feed.run(90, 60, 1 * H, D)                 # 30 h: 90 -> 60
         self.feed.run(60, 80, 60, C)                    # then charged to 80
-        days = self.hist.level_ranges(self.feed.t, days=3, per_day=1)   # days ending now: 30 h 20 min of data
-        self.assertEqual([d[1:] for d in days], [(None, None, False),   # before the history
-                                                 (84, 90, False),       # the first 6.7 h
-                                                 (60, 84, True)])       # down to 60, charged back to 80
-        self.assertEqual(self.hist.level_ranges(self.feed.t, days=4, per_day=1)[0][1:3], (None, None))
+        now = self.feed.t
+        days = self.hist.level_curve(now - 3 * 86400, now, 3)      # a column a day, ending now
+        self.assertEqual([(d[1], d[2], d[3]) for d in days[:1]], [(None, None, None)])   # before the history
+        self.assertEqual((round(days[1][2]), round(days[1][3]), days[1][4]), (84, 90, False))
+        self.assertEqual((round(days[2][2]), round(days[2][3]), days[2][4]), (60, 84, True))   # charged back
+        self.assertEqual(self.hist.level_curve(now - 3600, now, 1)[0][3], 80)
 
-    def test_level_series_a_bar_a_week(self):
-        self.assertEqual(len(self.hist.level_series(T0, days=364, per_day=1 / 7)), 52)
+    def test_level_curve_is_straight_between_readings(self):
+        self.hist.record(80, D, T0)
+        self.hist.record(70, D, T0 + 10 * H)            # asleep in between: no readings
+        cols = self.hist.level_curve(T0 - 2 * H, T0 + 12 * H, 7)   # a column every 2 h
+        self.assertIsNone(cols[0][1])                   # before the first reading
+        self.assertAlmostEqual(cols[1][1], 79)          # 1 h after it (the column's middle): 1 % down
+        self.assertAlmostEqual(cols[3][1], 75)          # 5 h after
+        self.assertEqual(cols[6][1], 70)                # the last level held
+        self.assertFalse(any(c[4] for c in cols))
+        self.assertEqual(self.hist.level_curve(T0, T0, 5), [])
 
     def test_settings_classes(self):
         self.assertEqual(B.usage_profile(False, 100, 1000), "off/std")
@@ -243,20 +252,20 @@ class BatteryEstimateTests(unittest.TestCase):
         for est, text in cases:
             self.assertEqual(est.short(), text, est)
 
-    def test_level_series_keeps_the_level_between_readings(self):
+    def test_level_curve_plugged_in_is_charging(self):
         self.feed.run(90, 80, 1 * H, D)                 # 10 h, from T0
         self.hist.record(80, C, self.feed.t)
         self.feed.run(80, 100, 60, C)
         self.hist.record(100, F, self.feed.t)
         now = T0 + 2 * 86400
-        series = self.hist.level_series(now, days=3, per_day=4)
-        self.assertEqual(len(series), 12)
-        self.assertEqual([lvl for _, lvl, _ in series[:4]], [None] * 4)         # before the history
-        day = [(lvl, chg) for _, lvl, chg in series[4:8]]                       # T0 .. T0 + 24 h
-        self.assertEqual(day[0], (85, False))                                    # 6 h in: 84-85 %
-        self.assertEqual(day[1][0], 100)
-        self.assertTrue(day[1][1])                                               # charged in that slot
-        self.assertEqual(series[-1][1:], (100, False))                          # no change since
+        cols = self.hist.level_curve(now - 3 * 86400, now, 12)      # 6 h columns
+        self.assertEqual([c[1] for c in cols[:4]], [None] * 4)      # before the history
+        day = cols[4:8]                                             # T0 .. T0 + 24 h
+        self.assertAlmostEqual(day[0][1], 87, delta=0.5)            # 3 h in: ~87 %
+        self.assertFalse(day[0][4])
+        self.assertEqual((day[1][3], day[1][4]), (100, True))       # charged in that column
+        self.assertEqual(cols[-1][1:4], (100, 100, 100))            # full since, still plugged in
+        self.assertTrue(cols[-1][4])
 
     def test_drain_per_day_and_last_full(self):
         self.assertIsNone(self.hist.drain_per_day(T0))

@@ -211,6 +211,106 @@ class Image:
         return base64.b64encode(self.png()).decode("ascii")
 
 
+# --------------------------------------------------------------------------- chart strokes
+
+class StrokeLayer:
+    """Anti-aliased lines and dots on a transparent layer, for charts drawn on a Tk canvas (Tk
+    draws lines with jagged edges on Windows). Only the pixels near a stroke are computed, so a
+    line across a whole chart costs a few ms; where strokes overlap, the one covering the pixel
+    most wins (no darker seams where two colors of a line meet)."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.w, self.h = int(width), int(height)
+        self._px: dict = {}                 # pixel index -> (coverage, (r, g, b))
+
+    def _paint(self, cov: dict, color) -> None:
+        rgb = as_rgb(color)
+        px = self._px
+        for i, c in cov.items():
+            old = px.get(i)
+            if old is None or c >= old[0]:
+                px[i] = (c, rgb)
+
+    def _segment(self, cov: dict, ax: float, ay: float, bx: float, by: float, hw: float) -> None:
+        w, h = self.w, self.h
+        x0 = max(0, int(math.floor(min(ax, bx) - hw - 1)))
+        x1 = min(w, int(math.ceil(max(ax, bx) + hw + 1)))
+        y0 = max(0, int(math.floor(min(ay, by) - hw - 1)))
+        y1 = min(h, int(math.ceil(max(ay, by) + hw + 1)))
+        dx, dy = bx - ax, by - ay
+        l2 = dx * dx + dy * dy
+        sqrt = math.sqrt
+        for y in range(y0, y1):
+            py = y + 0.5
+            base = y * w
+            for x in range(x0, x1):
+                px = x + 0.5
+                t = ((px - ax) * dx + (py - ay) * dy) / l2 if l2 else 0.0
+                t = 0.0 if t < 0.0 else (1.0 if t > 1.0 else t)
+                qx, qy = ax + dx * t - px, ay + dy * t - py
+                c = hw + 0.5 - sqrt(qx * qx + qy * qy)
+                if c <= 0.0:
+                    continue
+                if c > 1.0:
+                    c = 1.0
+                i = base + x
+                if c > cov.get(i, 0.0):
+                    cov[i] = c
+
+    def polyline(self, points: Sequence[Tuple[float, float]], color, width: float = 2.0,
+                 dash: Optional[Tuple[float, float]] = None) -> None:
+        """A line through `points` with round ends and joins; `dash` = (dash, gap) lengths."""
+        hw = width / 2.0
+        if dash is None:
+            cov: dict = {}
+            for (ax, ay), (bx, by) in zip(points, points[1:]):
+                self._segment(cov, ax, ay, bx, by, hw)
+            if len(points) == 1:
+                self._segment(cov, points[0][0], points[0][1], points[0][0], points[0][1], hw)
+            self._paint(cov, color)
+            return
+        on, off = dash
+        drawing, left = True, on          # walk along the line: a dash, then a gap
+        cov = {}
+        for (ax, ay), (bx, by) in zip(points, points[1:]):
+            seg = math.hypot(bx - ax, by - ay)
+            d = 0.0
+            while d < seg:
+                step = min(left, seg - d)
+                if drawing:
+                    t0, t1 = d / seg, (d + step) / seg
+                    self._segment(cov, ax + (bx - ax) * t0, ay + (by - ay) * t0,
+                                  ax + (bx - ax) * t1, ay + (by - ay) * t1, hw)
+                d += step
+                left -= step
+                if left <= 1e-9:
+                    drawing = not drawing
+                    left = on if drawing else off
+        self._paint(cov, color)
+
+    def dot(self, cx: float, cy: float, r: float, color) -> None:
+        cov: dict = {}
+        self._segment(cov, cx, cy, cx, cy, r)
+        self._paint(cov, color)
+
+    def rgba_bytes(self, veil=None) -> bytes:
+        """`veil`: the color under the layer, given to the empty pixels at 1/255 opacity (no
+        visible change). Tk cuts a photo image's transparent pixels out of it run by run, which
+        takes 100+ ms for a line crossing every row many times; with no transparent pixel, a row
+        is one run."""
+        if veil is None:
+            out = bytearray(self.w * self.h * 4)
+        else:
+            out = bytearray(bytes(as_rgb(veil)) + b"") * (self.w * self.h)
+        for i, (c, (r, g, b)) in self._px.items():
+            o = i * 4
+            out[o:o + 4] = bytes((r, g, b, max(1, int(round(c * 255)))))
+        return bytes(out)
+
+    def png_base64(self, veil=None) -> str:
+        return png_base64(self.w, self.h, self.rgba_bytes(veil), 4)
+
+
 # --------------------------------------------------------------------------- fast rounded rect
 
 def rounded_rect_pixels(width: int, height: int, radius: float, fill, background=None,

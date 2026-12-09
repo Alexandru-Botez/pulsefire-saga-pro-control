@@ -263,62 +263,56 @@ class BatteryHistory:
         with self._lock:
             return [list(e) for e in self._entries]
 
-    def level_series(self, now: Optional[float] = None, days: int = 14,
-                     per_day: float = 4) -> List[Tuple[float, Optional[int], bool]]:
-        """The level over the last `days`, in `per_day` slots a day (1/7: a slot a week), oldest first:
-        (slot start, level at the end of the slot or None before the history starts,
-        charging during the slot). Levels are only written down when they change, so a
-        slot without readings keeps the level before it."""
-        now = time.time() if now is None else now
+    def level_curve(self, start: float, end: float, n: int
+                    ) -> List[Tuple[float, Optional[float], Optional[float], Optional[float], bool]]:
+        """The level over [start, end) in `n` equal columns (a pixel each, for the chart), oldest
+        first: (column middle, level there, lowest and highest in the column, plugged in during
+        it). Straight between readings (levels are written down only when they change; time
+        asleep or with the app closed is a straight line too), the last level held after the
+        last reading, None before the history starts."""
         entries = self.entries()
-        step = 86400.0 / per_day
-        start = now - days * 86400.0
-        out: List[Tuple[float, Optional[int], bool]] = []
-        i = 0
-        level: Optional[int] = None
-        kind = ""
-        while i < len(entries) and entries[i][0] < start:
-            level, kind = entries[i][1], entries[i][2]
-            i += 1
-        for k in range(max(1, int(round(days * per_day)))):
-            t0 = start + k * step
-            t1 = t0 + step
-            charging = kind == CHARGING
-            while i < len(entries) and entries[i][0] < t1:
-                level, kind = entries[i][1], entries[i][2]
-                charging = charging or kind == CHARGING
-                i += 1
-            out.append((t0, level, charging))
-        return out
+        out: List[Tuple[float, Optional[float], Optional[float], Optional[float], bool]] = []
+        if n <= 0 or end <= start:
+            return out
+        last = len(entries) - 1
 
-    def level_ranges(self, now: Optional[float] = None, days: int = 90, per_day: float = 1
-                     ) -> List[Tuple[float, Optional[int], Optional[int], bool]]:
-        """Like level_series, for the long views (a bar a day or a week): (slot start, lowest
-        level, highest level, charged during the slot), the level carried in from before the
-        slot included. (None, None) before the history starts."""
-        now = time.time() if now is None else now
-        entries = self.entries()
-        step = 86400.0 / per_day
-        start = now - days * 86400.0
-        out: List[Tuple[float, Optional[int], Optional[int], bool]] = []
-        i = 0
-        level: Optional[int] = None
-        kind = ""
-        while i < len(entries) and entries[i][0] < start:
-            level, kind = entries[i][1], entries[i][2]
-            i += 1
-        for k in range(max(1, int(round(days * per_day)))):
-            t0 = start + k * step
-            t1 = t0 + step
-            charging = kind == CHARGING
-            lo = hi = level
-            while i < len(entries) and entries[i][0] < t1:
-                level, kind = entries[i][1], entries[i][2]
-                charging = charging or kind == CHARGING
-                lo = level if lo is None else min(lo, level)
-                hi = level if hi is None else max(hi, level)
-                i += 1
-            out.append((t0, lo, hi, charging))
+        def value(t: float, j: int) -> Optional[float]:          # j: last reading at or before t
+            if j < 0:
+                return None
+            if j >= last:
+                return float(entries[last][1])
+            a, b = entries[j], entries[j + 1]
+            span = b[0] - a[0]
+            return a[1] + (b[1] - a[1]) * ((t - a[0]) / span if span > 0 else 1.0)
+
+        def plugged(j: int) -> bool:                              # from reading j to the next one
+            if j < 0:
+                return False
+            if j >= last:
+                return entries[last][2] in (CHARGING, FULL)
+            return entries[j + 1][2] in (CHARGING, FULL) or entries[j + 1][1] > entries[j][1]
+
+        width = (end - start) / n
+        j = -1
+        for k in range(n):
+            t0 = start + k * width
+            t1, tc = t0 + width, t0 + width / 2
+            while j < last and entries[j + 1][0] <= t0:
+                j += 1
+            vals = [] if j < 0 else [value(t0, j)]
+            charging = plugged(j)
+            jj, jc, vc = j, j, None
+            while jj < last and entries[jj + 1][0] < t1:
+                jj += 1
+                vals.append(float(entries[jj][1]))
+                charging = charging or plugged(jj)
+                if entries[jj][0] <= tc:
+                    jc = jj
+            if jj >= 0:
+                vals.append(value(t1, jj))
+                vc = value(tc, jc) if jc >= 0 else vals[0]
+            got = [v for v in vals if v is not None]
+            out.append((tc, vc, min(got) if got else None, max(got) if got else None, charging and bool(got)))
         return out
 
     def drain_per_day(self, now: Optional[float] = None) -> Optional[float]:

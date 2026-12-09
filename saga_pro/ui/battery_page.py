@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 from . import theme
 from ..battery_estimate import Charge, Estimate, profile_label
 from ..device.protocol import BatteryInfo, ChargeStatus
-from .gfx import mix, rgb_to_hex
+from .gfx import Image, StrokeLayer, mix, rgb_to_hex, sd_circle
 from .performance_page import TITLE_H, page_title
 from .widgets import Segmented, Tile, Tooltip, Ui, make_label, panel
 
@@ -28,7 +28,7 @@ if TYPE_CHECKING:
     from ..app import SagaProApp
 
 RANGES = ((7, "7 days"), (14, "14 days"), (30, "30 days"), (90, "90 days"), (365, "1 year"))
-PER_DAY = {7: 4, 14: 4, 30: 4, 90: 1, 365: 1 / 7}    # chart bars per day: 6 h, a day, a week
+AXIS_H = 34                     # the calendar under the chart: two rows
 GAP = 10
 LEFT_W = 200                    # the read-outs column
 TILE_H = 66                     # Now, Time left
@@ -36,7 +36,7 @@ DRAIN_H = 122                   # Average drain, with its bars
 FULL_H = 70                     # Last full (whatever is left of the column)
 BOTTOM_H = 128                  # the Health / Charges card, under the chart
 CHARGE_ROWS = 3
-FORECAST_SHARE = 0.24           # part of the chart width past "now", for the forecast
+FUTURE_MIN, FUTURE_MAX = 0.12, 0.35   # part of the chart width past "now" for a forecast
 LIGHTS = (("off", "Off"), ("dim", "Dim"), ("bright", "On"))   # usage_profile() classes, bar labels
 HEALTH_POINTS = 12              # weeks or months on the health line
 
@@ -72,121 +72,334 @@ def day_label(t: float, now: float) -> str:
     return time.strftime("%d %b", lt).lstrip("0")
 
 
-class LevelChart(tk.Canvas):
-    """Bars of the battery level over time, colored like the level; blue while charging."""
+def when_label(t: float) -> str:
+    """'Tue 3 Dec · 18:40', for the pointer on the chart."""
+    lt = time.localtime(t)
+    return f"{time.strftime('%a', lt)} {lt.tm_mday} {time.strftime('%b', lt)} · {time.strftime('%H:%M', lt)}"
 
-    def __init__(self, parent: tk.Misc, ui: Ui, width: int, height: int = 84) -> None:
+
+def _midnight(t: float) -> float:
+    lt = time.localtime(t)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+
+
+def _next_day(t: float) -> float:
+    lt = time.localtime(t)
+    return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + 1, 0, 0, 0, 0, 0, -1))
+
+
+def _month_start(t: float, add: int = 0) -> float:
+    lt = time.localtime(t)
+    m = lt.tm_mon - 1 + add
+    return time.mktime((lt.tm_year + m // 12, m % 12 + 1, 1, 0, 0, 0, 0, 0, -1))
+
+
+class LevelChart(tk.Canvas):
+    """The battery level over time as a smooth line (anti-aliased: gfx.StrokeLayer) with the area
+    under it, blue while plugged in, over a red band under 20 %; past "now" a dashed forecast
+    to empty (or full) on the same time scale. Under it a calendar: each day's number with the
+    month when it changes (over a year: the months, with the year). Pointing at it shows the
+    time and the level there."""
+
+    def __init__(self, parent: tk.Misc, ui: Ui, width: int, height: int) -> None:
         self.ui = ui
         px = ui.px
         self._cw, self._plot_h = px(width), px(height)
-        self._axis_h = px(16)
-        super().__init__(parent, width=self._cw, height=self._plot_h + self._axis_h, bg=theme.SURFACE,
+        self._x0 = max(px(34), ui.measure("100%", "label") + px(10))
+        self._x1, self._top = px(width) - px(6), px(8)
+        super().__init__(parent, width=self._cw, height=self._plot_h + px(AXIS_H), bg=theme.SURFACE,
                          highlightthickness=0, bd=0)
-        for q in (0.25, 0.5, 0.75):
-            y = round(self._plot_h * (1 - q))
-            self.create_line(0, y, self._cw, y, fill=theme.HAIRLINE)
-        self.create_line(0, self._plot_h, self._cw, self._plot_h, fill=theme.TRACK)
-        self.bars = 0                  # bars drawn (tests)
-        self.forecast: Optional[Tuple[str, bool, str]] = None   # (kind, end inside the chart, label) (tests)
+        self._img: Optional[tk.PhotoImage] = None          # the line layer, kept alive
+        self._view: Optional[tuple] = None                   # (start, now, end, columns, forecast, x of now)
+        self._zoomed = False                                 # the forecast on a scale of its own
+        self.points = 0                                      # columns with data (tests)
+        self.first_data: Optional[float] = None              # time of the first one (tests)
+        self.forecast: Optional[Tuple[str, bool, str]] = None   # (kind, gets there, label) (tests)
+        self.axis_texts: List[str] = []                      # day numbers or months (tests)
+        self.axis_rows: List[str] = []                       # months or years, second row (tests)
+        self.hover_text = ""                                 # (tests)
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda _e: self._hide_hover())
+
+    def _x(self, t: float) -> float:
+        start, now, end, _cols, _fc, xn = self._view
+        if t <= now or end <= now:
+            return self._x0 + (xn - self._x0) * (t - start) / (now - start)
+        return xn + (self._x1 - xn) * (t - now) / (end - now)
+
+    def _t(self, x: float) -> float:
+        start, now, end, _cols, _fc, xn = self._view
+        if x <= xn or end <= now:
+            return start + (x - self._x0) / max(1.0, xn - self._x0) * (now - start)
+        return now + (x - xn) / max(1.0, self._x1 - xn) * (end - now)
 
     def _y(self, level: float) -> float:
-        return self._plot_h * (1 - max(0.0, min(100.0, level)) / 100)
+        return self._top + (self._plot_h - self._top) * (1 - max(0.0, min(100.0, level)) / 100)
 
-    def set_series(self, series, now: float, forecast: Optional[Tuple[str, float, int]] = None) -> None:
-        """`series`: (slot start, level, charging) from level_series, a bar from the bottom; or
-        (slot start, lowest, highest, charging) from level_ranges, a bar from the lowest to the
-        highest level of the slot (the long views). `forecast`: (kind, seconds, level now),
-        "left" (to empty) or "to_full": a dashed line past "now" to the point, on its own scale."""
-        self.delete("bar")
-        self.delete("axis")
-        self.delete("forecast")
-        self.forecast = None
-        n = len(series)
-        if not n:
-            return
-        px = self.ui.px
-        span = (series[1][0] - series[0][0]) * n if n > 1 else 86400.0
-        past_w = self._cw * (1 - FORECAST_SHARE) if forecast else self._cw
-        step = past_w / n
-        gap = 1 if step < 6 else 2
-        self.bars = 0
-        for i, item in enumerate(series):
-            if len(item) == 3:
-                _t, hi, charging = item
-                lo = 0 if hi is not None else None
-            else:
-                _t, lo, hi, charging = item
-            if hi is None:
+    def set_view(self, curve, start: float, now: float, end: float, now_share: float = 1.0,
+                 forecast: Optional[Tuple[str, float, int]] = None) -> None:
+        """`curve(start, end, n)`: BatteryHistory.level_curve. The chart shows the past from
+        `start` to `now` on the first `now_share` of its width, then until `end` (when
+        `forecast` = (kind, seconds, level now)) a dashed line to empty ("left") or full
+        ("to_full"): on the same time scale when the shares match, else zoomed in."""
+        self.delete("plot")
+        self._hide_hover()
+        ui, px = self.ui, self.ui.px
+        x0, x1, h = self._x0, self._x1, self._plot_h
+        xn = x0 + (x1 - x0) * now_share
+        past_scale = (xn - x0) / (now - start)
+        self._zoomed = end > now and abs((x1 - xn) / (end - now) - past_scale) > 0.05 * past_scale
+        self._view = (start, now, end, [], forecast, xn)
+        n = max(1, int(round(xn - x0)))
+        cols = curve(start, now, n)
+        self._view = (start, now, end, cols, forecast, xn)
+        low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.07))
+        y20 = self._y(theme.LOW_BATTERY_PCT)
+        self.create_rectangle(x0, y20, x1, h, width=0, fill=low, tags=("plot",))
+        days = self._draw_axis(start, now, end)
+        if days is not None:                                # today, a shade lighter
+            self.create_rectangle(days[0], self._top - px(4), days[1], h, width=0,
+                                  fill=rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.035)), tags=("plot",))
+        # Runs of columns with data: the area under the line, then the line
+        runs: List[List[Tuple[float, float, Optional[float], Optional[float], bool]]] = []
+        for k, (_t, v, lo, hi, plugged) in enumerate(cols):
+            if v is None:
+                if runs and runs[-1]:
+                    runs.append([])
                 continue
-            color = theme.INFO if charging else theme.battery_color(lo if len(item) == 4 else hi)
-            if i < n - 1:                         # older bars a little dimmer: "now" stands out
-                color = rgb_to_hex(mix(theme.SURFACE, color, 0.72))
-            top = self._plot_h - max(px(2), round(self._plot_h * hi / 100))
-            bottom = self._plot_h - round(self._plot_h * lo / 100)
-            bottom = max(bottom, top + px(2))
-            x0 = round(i * step)
-            x1 = max(x0 + 1, round((i + 1) * step) - gap)
-            self.create_rectangle(x0, top, x1, bottom, width=0, fill=color, tags=("bar",))
-            self.bars += 1
-        # Date marks under the chart
-        axis_y = self._plot_h + px(9)
-        font = self.ui.font("label")
-        if not forecast:
-            marks = 6
-            for k in range(marks):
-                frac = k / (marks - 1)
-                t = series[0][0] + frac * span
-                text = "Now" if k == marks - 1 else day_label(t, now)
-                anchor = "w" if k == 0 else ("e" if k == marks - 1 else "center")
-                self.create_text(round(frac * self._cw), axis_y, text=text, anchor=anchor,
-                                 font=font, fill=theme.MUTED, tags=("axis",))
-            return
-        for k in range(4):
-            self.create_text(round(k / 4 * past_w), axis_y, text=day_label(series[0][0] + k / 4 * span, now),
-                             anchor="w" if k == 0 else "center", font=font, fill=theme.MUTED, tags=("axis",))
-        self._draw_forecast(forecast, now, past_w, forecast[2])
+            if not runs:
+                runs.append([])
+            runs[-1].append((x0 + k + 0.5, self._y(v), lo, hi, plugged))
+        runs = [r for r in runs if r]
+        if runs:                                            # end the line at "now", exactly
+            last = runs[-1][-1]
+            runs[-1].append((self._x(now), last[1], last[2], last[3], last[4]))
+        area = rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.12))
+        area_low = rgb_to_hex(mix(low, theme.SUCCESS, 0.12))
+        band = 1 / past_scale > 3 * 3600                    # long views: a column is hours
+        for run in runs:
+            xa, xb = run[0][0], run[-1][0]
+            top = [(x, min(y + 1, y20)) for x, y, *_ in run]
+            if any(y < y20 for x, y in top):
+                self.create_polygon([(xa, y20)] + top + [(xb, y20)], fill=area, outline="", tags=("plot",))
+            self.create_polygon([(xa, h)] + [(x, max(y + 1, y20)) for x, y, *_ in run] + [(xb, h)],
+                                fill=area_low, outline="", tags=("plot",))
+            if band:                                        # the day's swing, from lowest to highest
+                hi_pts = [(x, self._y(hi)) for x, _y, _lo, hi, _p in run if hi is not None]
+                lo_pts = [(x, self._y(lo)) for x, _y, lo, _hi, _p in run if lo is not None]
+                if len(hi_pts) > 1:
+                    self.create_polygon(hi_pts + lo_pts[::-1], fill=rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.2)),
+                                        outline="", tags=("plot",))
+        # Grid and levels
+        grid = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.07))
+        for level in (100, 50, theme.LOW_BATTERY_PCT):
+            y = self._y(level)
+            self.create_line(x0, y, x1, y, fill=grid, tags=("plot",))
+            self.create_text(x0 - px(6), y, text=f"{level}%", anchor="e", font=ui.font("label"), fill=theme.MUTED,
+                             tags=("plot",))
+        self.create_line(x0, h, x1, h, fill=theme.TRACK, tags=("plot",))
+        # The line and the forecast, smooth
+        layer = StrokeLayer(self._cw, h + 1)
+        width = max(1.5, 2 * ui.scale)
+        for run in runs:
+            seg = [run[0]]
+            for p in run[1:]:
+                if p[4] != seg[-1][4]:                      # plugged in or not: another color from here
+                    seg.append(p)
+                    layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[1][4] else theme.SUCCESS, width)
+                    seg = [seg[-1]]
+                else:
+                    seg.append(p)
+            if len(seg) > 1 or len(run) == 1:
+                layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[-1][4] else theme.SUCCESS, width)
+        self.points = sum(len(r) for r in runs) - (1 if runs else 0)
+        self.first_data = next((t for t, v, *_ in cols if v is not None), None)
+        self.forecast = None
+        if forecast is not None and end > now:
+            self._draw_forecast(layer, forecast, now, end, width)
+        self._img = tk.PhotoImage(data=layer.png_base64(veil=theme.SURFACE))
+        self.create_image(0, 0, anchor="nw", image=self._img, tags=("plot",))
+        if end > now:                                       # the line between past and forecast
+            xn = self._x(now)
+            self.create_line(xn, self._top - px(4), xn, h, fill=theme.BORDER_STRONG, dash=(2, 3), tags=("plot",))
+            wn, hn = ui.measure("Now", "label"), ui.linespace("label")
+            self.create_rectangle(xn + px(1), 0, xn + wn + px(7), hn, width=0, fill=theme.SURFACE, tags=("plot",))
+            self.create_text(xn + px(4), 0, text="Now", anchor="nw", font=ui.font("label"), fill=theme.TEXT_2,
+                             tags=("plot",))
+        if not runs or (runs[0][0][0] - x0) > (x1 - x0) * 0.3:   # mostly empty: say why
+            right = runs[0][0][0] if runs else self._x(now)
+            self.create_text((x0 + right) / 2, (self._top + h) / 2, text="No data yet" if not runs else
+                             "No data before this", font=ui.font("label"), fill=theme.MUTED, tags=("plot",))
+        self.tag_raise("forecast_label")
 
-    def _draw_forecast(self, forecast: Tuple[str, float, int], now: float, x_now: float, level: int) -> None:
-        """Past "now", a dashed line from the level now to empty (or full) with a dot where it
-        gets there and the day (or time) next to it; "Now" at the top of the line between."""
+    def _draw_forecast(self, layer: StrokeLayer, forecast: Tuple[str, float, int], now: float, end: float,
+                       width: float) -> None:
         px, ui = self.ui.px, self.ui
-        kind, seconds, _level = forecast
+        kind, seconds, level = forecast
         target = 100 if kind == "to_full" else 0
         color = theme.INFO if kind == "to_full" else theme.battery_color(level)
-        x_end = self._cw - px(5)
-        y0, y1 = self._y(level), self._y(target)
-        self.create_line(x_now, 0, x_now, self._plot_h, fill=theme.BORDER_STRONG, dash=(2, 3), tags=("forecast",))
-        # Dashes drawn one by one: Tk on Windows turns dash patterns into dots
-        length = ((x_end - x_now) ** 2 + (y1 - y0) ** 2) ** 0.5
-        dash, gap = px(6), px(4)
-        d = 0.0
-        while d < length:
-            e = min(length, d + dash)
-            self.create_line(x_now + (x_end - x_now) * d / length, y0 + (y1 - y0) * d / length,
-                             x_now + (x_end - x_now) * e / length, y0 + (y1 - y0) * e / length,
-                             fill=color, width=max(1, px(2)), capstyle="round", tags=("forecast",))
-            d += dash + gap
-        r = px(3)
-        self.create_oval(x_end - r, y1 - r, x_end + r, y1 + r, width=0,
-                         fill=theme.INFO if kind == "to_full" else theme.DANGER, tags=("forecast",))
-        # The day next to the dot, clear of the line: above it on the way down, under it on the way up
-        label = future_label(now + seconds, now)
-        w = ui.measure(label, "label")
-        y_line = y0 + (y1 - y0) * (x_end - w - x_now) / max(1.0, x_end - x_now)   # the line under the label's start
-        if kind == "to_full":
-            y_text, anchor = min(self._plot_h - px(6), max(y_line, y1) + px(4)), "ne"
+        t_end = now + seconds
+        reached = t_end <= end
+        if not reached:                                     # off the chart: where the line leaves it
+            frac = (end - now) / seconds
+            xe, ye = self._x(end), self._y(level + (target - level) * frac)
         else:
-            y_text, anchor = max(px(14), min(y_line, y1) - px(3)), "se"
-        self.create_text(x_end + r, y_text, text=label, anchor=anchor, font=ui.font("label"), fill=theme.TEXT,
-                         tags=("forecast",))
-        # "Now" at the top, just past the line between (where the bars never are), on the panel
-        # color so it reads over the dashes when the level is near the top
-        wn, hn = ui.measure("Now", "label"), ui.linespace("label")
-        self.create_rectangle(x_now + px(1), 0, x_now + wn + px(7), hn, width=0, fill=theme.SURFACE,
-                              tags=("forecast",))
-        self.create_text(x_now + px(4), 0, text="Now", anchor="nw", font=ui.font("label"), fill=theme.TEXT_2,
-                         tags=("forecast",))
-        self.forecast = (kind, True, label)
+            xe, ye = self._x(t_end), self._y(target)
+        xn, yn = self._x(now), self._y(level)
+        layer.polyline([(xn, yn), (xe, ye)], color, width, dash=(px(6), px(4)))
+        label = future_label(t_end, now)
+        if reached:
+            layer.dot(xe, ye, px(3.5), theme.INFO if kind == "to_full" else theme.DANGER)
+        else:
+            label = ("Full " if kind == "to_full" else "Empty ") + label + " →"
+        # The day next to the end, clear of the line: above it on the way down, under it on the way up
+        w = ui.measure(label, "label")
+        xr = min(self._x1, xe + px(3))
+        y_line = yn + (ye - yn) * max(0.0, (xr - w - xn)) / max(1.0, xe - xn)
+        if kind == "to_full":
+            y_text, anchor = min(self._plot_h - px(6), max(y_line, ye) + px(4)), "ne"
+        else:
+            y_text, anchor = max(px(14), min(y_line, ye) - px(3)), "se"
+        self.create_text(xr, y_text, text=label, anchor=anchor, font=ui.font("label"), fill=theme.TEXT,
+                         tags=("plot", "forecast_label"))
+        self.forecast = (kind, reached, label)
+
+    # ---- the calendar under the chart --------------------------------------------------
+
+    def _draw_axis(self, start: float, now: float, end: float) -> Optional[Tuple[float, float]]:
+        """Day numbers (or 'Tue 3' when there is room), every day or every few days counted
+        from today, the month on the second row when it changes; over a year the months and
+        the years. Returns today's x range for the shade over the chart (days only)."""
+        ui, px = self.ui, self.ui.px
+        x0, x1, h = self._x0, self._x1, self._plot_h
+        row1, row2 = h + px(11), h + px(26)
+        future_fg = rgb_to_hex(mix(theme.SURFACE, theme.MUTED, 0.55))
+        tick = theme.DIM
+        font = ui.font("label")
+        self.axis_texts, self.axis_rows = [], []
+        xn = self._view[5]
+        day_w = (xn - x0) * 86400 / (now - start)
+        today = _midnight(now)
+        if self._zoomed:                                    # no calendar under a zoomed-in forecast
+            end = now
+        if day_w * 7 >= px(22):                             # days
+            step = next((s for s in (1, 2, 3, 5, 7, 14) if day_w * s >= px(22)), 14)
+            weekday = day_w >= px(46)
+            today_x = None
+            d = _midnight(start)
+            first_month_x = None
+            while d < end:
+                nd = _next_day(d)
+                xa, xb = self._x(d), (min(self._x(nd), xn) if self._zoomed else self._x(nd))
+                va, vb = max(xa, x0), min(xb, x1)
+                lt = time.localtime(d)
+                index = int(round((d - today) / 86400))
+                if x0 <= xa <= x1 and day_w >= px(5):
+                    self.create_line(xa, h, xa, h + px(4), fill=tick, tags=("plot",))
+                if index == 0 and vb > va:
+                    today_x = (va, vb)
+                if index % step == 0 and vb - va >= 0.6 * (xb - xa):
+                    text = f"{time.strftime('%a', lt)} {lt.tm_mday}" if weekday else str(lt.tm_mday)
+                    fg = theme.TEXT if index == 0 else (future_fg if index > 0 else theme.MUTED)
+                    self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
+                    self.axis_texts.append(text)
+                if lt.tm_mday == 1 and xa > x0 + px(2) and xa < x1:   # a new month
+                    self.create_line(xa, h, xa, h + px(31), fill=tick, tags=("plot",))
+                    self.create_text(xa + px(3), row2, text=time.strftime("%b", lt), anchor="w", font=font,
+                                     fill=theme.MUTED, tags=("plot",))
+                    self.axis_rows.append(time.strftime("%b", lt))
+                    if first_month_x is None:
+                        first_month_x = xa
+                d = nd
+            if first_month_x is None or first_month_x > x0 + px(34):   # the month of the first day
+                name = time.strftime("%b", time.localtime(max(start, _midnight(start))))
+                self.create_text(x0, row2, text=name, anchor="w", font=font, fill=theme.MUTED, tags=("plot",))
+                self.axis_rows.insert(0, name)
+            return today_x
+        m = _month_start(start)                             # months, and the year
+        first_year_x = None
+        while m < end:
+            nm = _month_start(m, 1)
+            xa, xb = self._x(m), (min(self._x(nm), xn) if self._zoomed else self._x(nm))
+            va, vb = max(xa, x0), min(xb, x1)
+            lt = time.localtime(m)
+            if x0 <= xa <= x1:
+                self.create_line(xa, h, xa, h + (px(31) if lt.tm_mon == 1 else px(4)), fill=tick, tags=("plot",))
+            if vb - va >= px(8):
+                text = time.strftime("%b", lt) if vb - va >= px(26) else time.strftime("%b", lt)[0]
+                now_month = m <= now < nm
+                fg = theme.TEXT if now_month else (future_fg if m > now else theme.MUTED)
+                self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
+                self.axis_texts.append(text)
+            if lt.tm_mon == 1 and x0 + px(2) < xa < x1:
+                self.create_text(xa + px(3), row2, text=str(lt.tm_year), anchor="w", font=font, fill=theme.MUTED,
+                                 tags=("plot",))
+                self.axis_rows.append(str(lt.tm_year))
+                first_year_x = first_year_x if first_year_x is not None else xa
+            m = nm
+        if first_year_x is None or first_year_x > x0 + px(40):
+            year = str(time.localtime(start).tm_year)
+            self.create_text(x0, row2, text=year, anchor="w", font=font, fill=theme.MUTED, tags=("plot",))
+            self.axis_rows.insert(0, year)
+        return None
+
+    # ---- pointing at the chart ---------------------------------------------------------
+
+    def _hide_hover(self) -> None:
+        self.delete("hover")
+        self.hover_text = ""
+
+    def _dot(self, color: str) -> tk.PhotoImage:
+        r = self.ui.px(4)
+        size = 2 * r + 3
+
+        def make() -> Image:
+            im = Image(size, size)
+            im.fill(sd_circle(size / 2, size / 2, r), color)
+            im.fill(sd_circle(size / 2, size / 2, r - max(1, self.ui.px(1.5))), theme.SURFACE)
+            im.fill(sd_circle(size / 2, size / 2, r - max(1, self.ui.px(2.5))), color)
+            return im
+        return self.ui.gfx_image(("chart_dot", color, size), make)
+
+    def show_at(self, x: float) -> None:
+        """The time and level at x, as when pointing there."""
+        self._hide_hover()
+        if self._view is None or not self._x0 <= x <= self._x1:
+            return
+        start, now, end, cols, forecast, _xn = self._view
+        t = self._t(x)
+        if t <= now:
+            k = min(len(cols) - 1, max(0, int(x - self._x0)))
+            if not cols or cols[k][1] is None:
+                return
+            level, plugged = cols[k][1], cols[k][4]
+            text = f"{when_label(t)} · {level:.0f}%" + (" · charging" if plugged else "")
+            color = theme.INFO if plugged else theme.SUCCESS
+        elif forecast is not None:
+            kind, seconds, lv = forecast
+            target = 100 if kind == "to_full" else 0
+            if t > now + seconds:
+                return
+            level = lv + (target - lv) * (t - now) / seconds
+            text = f"{when_label(t)} · {level:.0f}% · forecast"
+            color = theme.INFO if kind == "to_full" else theme.battery_color(int(level))
+        else:
+            return
+        ui, px = self.ui, self.ui.px
+        y = self._y(level)
+        self.create_line(x, self._top - px(4), x, self._plot_h, fill=theme.MUTED, tags=("hover",))
+        self.create_image(x, y, image=self._dot(color), tags=("hover",))
+        w = ui.measure(text, "label") + px(14)
+        bx = x + px(10) if x + px(10) + w <= self._cw else x - px(10) - w
+        by = px(2) if y > px(40) else self._plot_h - px(24)
+        self.create_rectangle(bx, by, bx + w, by + px(20), fill=theme.SURFACE_2, outline=theme.BORDER_STRONG,
+                              tags=("hover",))
+        self.create_text(bx + px(7), by + px(10), text=text, anchor="w", font=ui.font("label"), fill=theme.TEXT,
+                         tags=("hover",))
+        self.hover_text = text
+
+    def _on_motion(self, e: tk.Event) -> None:
+        self.show_at(e.x)
 
 
 def round_rect(c: tk.Canvas, x0: float, y0: float, x1: float, y1: float, r: float, fill: str,
@@ -210,6 +423,7 @@ class BatteryPage:
         self.frame = tk.Frame(parent, bg=theme.BG, width=px(width), height=px(height))
         self.frame.pack_propagate(False)
         self.range_var = tk.IntVar(value=14)
+        self._chart_key: Optional[tuple] = None
 
         # Title row: state, range of the chart
         _row, right = page_title(self.frame, ui, "Battery")
@@ -251,10 +465,12 @@ class BatteryPage:
         self.chart_title = make_label(hdr, ui, "", "label", theme.MUTED, theme.SURFACE)
         self.chart_title.pack(side="left")
         for text, color in (("Charging", theme.INFO), ("On battery", theme.SUCCESS)):
-            make_label(hdr, ui, text, "label", theme.MUTED, theme.SURFACE).pack(side="right", padx=(px(4), px(10)))
-            make_label(hdr, ui, "■", "label", color, theme.SURFACE).pack(side="right")
+            make_label(hdr, ui, text, "label", theme.MUTED, theme.SURFACE).pack(side="right", padx=(px(5), px(10)))
+            key = tk.Canvas(hdr, width=px(12), height=px(12), bg=theme.SURFACE, highlightthickness=0, bd=0)
+            key.create_line(px(1), px(6), px(11), px(6), fill=color, width=max(2, px(2)), capstyle="round")
+            key.pack(side="right")
         hdr.update_idletasks()
-        plot_h = chart_h - 24 - 8 - 16 - int(round(hdr.winfo_reqheight() / ui.scale))
+        plot_h = chart_h - 24 - 8 - AXIS_H - int(round(hdr.winfo_reqheight() / ui.scale))
         self.chart = LevelChart(chart_box, ui, right_w - 32, plot_h)
         self.chart.pack(pady=(px(8), 0))
 
@@ -264,7 +480,7 @@ class BatteryPage:
         self.info = tk.Canvas(info_box, width=px(right_w - 28), height=px(BOTTOM_H - 24), bg=theme.SURFACE,
                               highlightthickness=0, bd=0)
         self.info.pack()
-        self.tab_var = tk.IntVar(value=0)
+        self.tab_var = tk.IntVar(value=1)          # Charges first
         self.tab_seg = Segmented(info_box, ui, [(0, "Health"), (1, "Charges")], self.tab_var,
                                  lambda _v: self.refresh(), width=150, height=26)
         self.tab_seg.place(relx=1.0, x=0, y=0, anchor="ne")
@@ -323,15 +539,23 @@ class BatteryPage:
             self.full_tile.set(day_label(last_full, now), sub)
 
         days = self.range_var.get()
-        per_day = PER_DAY.get(days, 4)
-        if per_day >= 4:
-            self.chart_title.configure(text=f"Level · last {days} days")
-            series = hist.level_series(now, days=days, per_day=per_day)
-        else:            # a bar a day or a week: from the lowest to the highest level of it
-            self.chart_title.configure(text=f"Level · last {'year' if days == 365 else f'{days} days'} · "
-                                            f"{'daily' if per_day == 1 else 'weekly'} low to high")
-            series = hist.level_ranges(now, days=days, per_day=per_day)
-        self.chart.set_series(series, now, forecast)
+        self.chart_title.configure(text="Level · last year" if days == 365 else f"Level · last {days} days")
+        past = days * 86400.0
+        future, share = 0.0, 1.0
+        if forecast is not None:          # past "now": on the same time scale as the past...
+            share = past / (past + forecast[1])
+            future = forecast[1]
+            if share < 1 - FUTURE_MAX:    # ...cut off at 35 % of the width
+                share = 1 - FUTURE_MAX
+                future = past * FUTURE_MAX / (1 - FUTURE_MAX)
+            elif share > 1 - FUTURE_MIN:  # ...or zoomed in to 12 % when it would be thinner (90 days, a year)
+                share = 1 - FUTURE_MIN
+        entries = hist.entries()
+        key = (days, int(now // 60), len(entries), entries[-1][:3] if entries else None,
+               forecast and (forecast[0], int(forecast[1] // 60), forecast[2]))
+        if key != self._chart_key:        # redrawn when something changed, at most once a minute
+            self._chart_key = key
+            self.chart.set_view(hist.level_curve, now - past, now, now + future, share, forecast)
         if self.tab == "health":
             self._draw_health(hist, charges, now)
         else:

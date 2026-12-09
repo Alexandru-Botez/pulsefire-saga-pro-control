@@ -304,10 +304,18 @@ class WindowPagesTests(unittest.TestCase):
         page = app.battery_page
         self.assertEqual(page.state_label.cget("text"), "▼ Discharging")
         self.assertEqual(page.drain_tile.texts[1], "22 %/d")          # 63 % in 69 h
-        self.assertEqual(page.chart.bars, 4 * 3)                     # since the history starts, 3 days ago
-        self.assertEqual(page.tab, "health")                         # the card under the chart
-        page.tab_seg._select(1)                                      # Charges, as a click on the switch
-        self.assertEqual(page.tab, "charges")
+        chart = page.chart                                           # 14 days, the line from 3 days ago
+        self.assertAlmostEqual(chart.first_data, now - 3 * 86400, delta=86400 / 25)
+        self.assertGreater(chart.points, 50)
+        today = str(time.localtime(now).tm_mday)
+        self.assertIn(today, chart.axis_texts)                       # the calendar: today's number...
+        self.assertIn(time.strftime("%b", time.localtime(now)), chart.axis_rows)   # ...and its month
+        chart.show_at(chart._x(now - 86400))                         # pointing at yesterday
+        self.assertRegex(chart.hover_text, r"^\w{3} \d{1,2} \w{3} · \d\d:\d\d · \d{1,3}%$")
+        chart.show_at(chart._x(now - 5 * 86400))                     # before the history: nothing
+        self.assertEqual(chart.hover_text, "")
+        self.assertEqual(page.tab, "charges")                        # the card under the chart opens on it
+        self.assertEqual(page.tab_seg._selected_index(), 1)
         self.assertEqual(len(page.charge_rows), 1)
         date, charge, took, lasted = page.charge_rows[0]
         self.assertEqual((charge, took), ("50% → 100%", "50 min"))
@@ -336,21 +344,31 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual((bars["dim"], bars["off"][1], bars["bright"][1]), ((None, False), True, False))
         self.assertEqual(page.drain_tile.texts[2], "Lights off")
         self.assertIn("Lights on: 24 %/day", page._drain_tip())
-        # ~7.6 days to empty: the dashed line goes to 0 % with the day of the estimate next to it
+        # ~7.6 days to empty, on the same time scale as the past: past the 35 % of the width a
+        # 7-day chart has for it, the line leaves the chart; 30 days fit it, to 0 % and the day
         t = time.time()
         est = hist.estimate(61, ChargeStatus.NOT_CHARGING, app.dpi_table.polling_rate, now=t)
         self.assertAlmostEqual(est.seconds / (61 * 3 * h), 1, delta=0.15)   # 1 % every 3 h, from 61 %
-        self.assertEqual(page.chart.forecast, ("left", True, BP.future_label(t + est.seconds, t)))
-        for idx, title, bars in ((3, "Level · last 90 days · daily low to high", 5),
-                                 (4, "Level · last year · weekly low to high", 1)):
-            page.range_seg._select(idx)                              # the long views
+        day = BP.future_label(t + est.seconds, t)
+        page.range_seg._select(0)
+        self.assertEqual(page.chart.forecast, ("left", False, f"Empty {day} →"))
+        page.range_seg._select(2)
+        self.assertEqual(page.chart.forecast, ("left", True, day))
+        self.assertFalse(page.chart._zoomed)
+        for idx, title in ((3, "Level · last 90 days"), (4, "Level · last year")):
+            page.range_seg._select(idx)                              # the long views: the forecast zoomed in
             self.assertEqual(page.chart_title.cget("text"), title)
-            self.assertGreaterEqual(page.chart.bars, bars)
-            self.assertEqual(page.chart.forecast[:2], ("left", True))
+            self.assertGreater(page.chart.points, 0)
+            self.assertEqual(page.chart.forecast, ("left", True, day))
+            self.assertTrue(page.chart._zoomed)
+        self.assertIn(time.strftime("%b", time.localtime(t))[0], "".join(page.chart.axis_texts))   # months
+        self.assertIn(str(time.localtime(t).tm_year), page.chart.axis_rows)
         show(self, app, 61, ChargeStatus.CHARGING)                   # no charge speed known yet
         page.refresh()
         self.assertIsNone(page.chart.forecast)
         # Health, under the chart: no charge yet, the drain with these settings this week only
+        page.tab_seg._select(0)                                      # as a click on the switch
+        self.assertEqual(page.tab, "health")
         self.assertEqual(page.health_texts, {"cycles": "0.0", "lasts": "--", "trend": "8 %/d",
                                              "caption": "The line fills in week by week"})
         texts = [page.info.itemcget(i, "text") for i in page.info.find_all() if page.info.type(i) == "text"]
@@ -378,7 +396,7 @@ class WindowPagesTests(unittest.TestCase):
         hist.profile = "off/std"
         app.select_page(A.PAGE_BATTERY)
         page = app.battery_page
-        page.refresh()
+        page.show_tab("health")
         self.assertEqual(page.health_texts["caption"], "Weekly drain with your settings · lower is better")
         self.assertEqual(page.health_texts["trend"], "8 → 16 %/d")
         lines = [i for i in page.info.find_all() if page.info.type(i) == "line"]
