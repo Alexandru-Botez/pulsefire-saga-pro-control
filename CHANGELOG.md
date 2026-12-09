@@ -10,7 +10,6 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 ### Added
 - **Unsaved changes**: when Performance or Lighting holds changes the mouse does not have, the status bar says so (instead of "Synced"), a **Reset** button next to Apply now puts back what the mouse has, and the page's tab gets an amber dot while you are on another page.
 - **Tray panel, status line**: after a change in the panel its last line says *Saving...*, then *Saved to the mouse* or what went wrong (say, the mouse is asleep). While the mouse can't be reached, the DPI stages, polling rate and Lights switch are dimmed and do nothing.
-- **Stage menu button**: pointing at a stage card shows a ⋯ button (in place of "Active") that opens its menu, the same as a right click.
 - **Click a marker on the DPI scale** to make that stage the active one (dragging still changes its DPI; Enter does it from the keyboard).
 - **Preset list scrollbar**: a thin bar on the right when there are more presets than fit.
 - **Keyboard**: the effect tiles and the preset list can be reached with Tab. Arrows pick an effect or a preset, F2 renames a preset, Delete asks to delete it (Enter confirms). Switches turn with Enter as well as Space.

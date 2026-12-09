@@ -549,14 +549,6 @@ def alert_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     return _finish(p, dot)
 
 
-def more_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
-    """Three dots in a row: more options (a menu)."""
-    p = _pen(size, color)
-    for x in (5.5, 12, 18.5):
-        p.solid(lambda k, x=x: sd_circle(x * k, 12 * k, 1.9 * k))
-    return _finish(p, dot)
-
-
 def bell_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     """A bell: notifications."""
     p = _pen(size, color)

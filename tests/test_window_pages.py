@@ -267,19 +267,6 @@ class WindowPagesTests(unittest.TestCase):
         self.assertTrue(chip.menu.is_open)
         chip.menu.close()
         self.assertFalse(chip.menu.is_open)
-        # ⋯ only while pointing at the chip, in place of "Active"; a left click on it opens the menu
-        cv = chip.canvas
-        self.assertEqual(cv.itemcget(chip._more, "state"), "hidden")
-        chip._set_hover(True)
-        self.assertEqual(cv.itemcget(chip._more, "state"), "normal")
-        self.assertEqual(cv.itemcget(chip.tag, "state"), "hidden")
-        x0, y0, x1, y1 = cv.bbox(chip._more)
-        click(cv, (x0 + x1) / 2, (y0 + y1) / 2)
-        self.assertTrue(chip.menu.is_open)
-        self.assertEqual(app.active_stage_var.get(), 2)
-        chip.menu.close()
-        chip._set_hover(False)
-        self.assertEqual(cv.itemcget(chip.tag, "state"), "normal")
         app.hide_window()
 
     def test_the_active_outline_stays_visible_with_a_dark_color(self):
