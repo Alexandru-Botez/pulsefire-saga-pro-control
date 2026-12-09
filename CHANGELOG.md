@@ -7,6 +7,8 @@ All notable changes to Pulsefire Saga Pro Control. The format follows
 ## [Unreleased]
 
 ### Changed
+- **Battery time left follows your lights**: each battery reading is now stored with the lights (off, dim, on) and polling rate of that moment, and the time left and the average drain count the time spent with the settings you have now 20 times more than the rest, and recent days more than old ones (a week-old day half as much). Switching the lights off (or on) now shows in the estimate within a percent or two instead of up to two weeks later. History recorded before this counts as unknown settings. The Battery page says which settings the drain is for.
+- **Battery history is kept for a year** instead of 60 days (one line per percent: a few hundred KB at most), so the estimate for settings you use rarely has data to go on.
 - **Lighting, effects with their own colors** (Spectrum, Confetti, Sunrise): instead of a bright color bar that looked editable, the Colors area shows the effect's colors dimmed, under a lock and *Built in*.
 
 ### Fixed

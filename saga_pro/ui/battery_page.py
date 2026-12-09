@@ -14,7 +14,7 @@ import tkinter as tk
 from typing import TYPE_CHECKING, List, Optional
 
 from . import theme
-from ..battery_estimate import Charge, Estimate
+from ..battery_estimate import Charge, Estimate, profile_label
 from ..device.protocol import BatteryInfo, ChargeStatus
 from ..settings import LOW_ALERT_CHOICES
 from .gfx import mix, rgb_to_hex
@@ -222,7 +222,7 @@ class BatteryPage:
         if drain is None:
             self.drain_tile.set("--", "Not enough data yet", theme.MUTED)
         else:
-            self.drain_tile.set(f"{drain:.0f} %/d", "14-day average")
+            self.drain_tile.set(f"{drain:.0f} %/d", profile_label(hist.profile))
 
         charges = hist.charges(limit=CHARGE_ROWS)
         last_full = hist.last_full()

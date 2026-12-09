@@ -3,13 +3,16 @@ How long the battery lasts and how long it takes to charge, learned from your ow
 
 The mouse reports only a percentage (1 % steps) and whether it is charging: no current, no
 capacity. So the app writes down the moment each new percentage first shows up, in
-%APPDATA%\\PulsefireSagaProControl\\battery_history.json (one line per change, the last 60
-days, a few KB), and estimates from that:
+%APPDATA%\\PulsefireSagaProControl\\battery_history.json (one line per change, with the lights
+and polling rate at that moment; the last year, a few hundred KB at most), and estimates from that:
 
-- Battery left: the average speed it went down over the last 14 days, measured on the clock,
-  so time asleep and with the PC off counts too ("~3 days" of your normal use). Until there is
-  enough data (3 % down over 2 hours) it uses HyperX's rating: up to 90 h at 1000 Hz, 30 h at
-  4000 Hz of continuous use.
+- Battery left: the average speed it went down, measured on the clock, so time asleep and with
+  the PC off counts too ("~3 days" of your normal use). The lights use far more than anything
+  else, so the time spent with the lights and polling rate you have now counts the most (20
+  times more than with other settings), and recent days more than old ones (half as much a week
+  later): switch the lights off and the estimate follows within a percent or two, not two weeks
+  later. Until there is enough data (3 % down over 2 hours) it uses HyperX's rating: up to 90 h
+  at 1000 Hz, 30 h at 4000 Hz of continuous use.
 - Time to full: lithium batteries charge at a steady speed up to ~80 %, then slow down. The
   app learns the time per percent for each 10 % band from your past charges and scales it to
   the speed of the charge going on now (charger, USB port). Without past charges it uses the
@@ -33,9 +36,11 @@ from .device.protocol import ChargeStatus
 from .lighting import config_dir
 
 FILE_NAME = "battery_history.json"
-KEEP_SECONDS = 60 * 86400            # history kept on disk
-KEEP_ENTRIES = 4000
-DISCHARGE_WINDOW_S = 14 * 86400      # discharging speed: the last two weeks
+KEEP_SECONDS = 365 * 86400           # history kept on disk: a year (one line per percent)
+KEEP_ENTRIES = 20000
+HALF_LIFE_S = 7 * 86400              # discharging speed: a day a week old counts half as much
+WEIGHT_UNKNOWN = 0.25                # time recorded before the settings were (older versions)
+WEIGHT_OTHER = 0.05                  # time with other lights or polling rate than now
 MIN_DROP_PCT = 3                     # before that, HyperX's rating
 MIN_SPAN_S = 2 * 3600
 CONTINUOUS_S = 10 * 60               # readings closer than this: the app saw the change happen
@@ -47,6 +52,27 @@ RATED_HOURS = {1000: 90.0, 4000: 30.0}   # HyperX: battery life at 1000 Hz and i
 CHARGE_SHAPE = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.6, 2.6]
 
 DISCHARGING, CHARGING, FULL, OTHER = "d", "c", "f", "x"
+
+
+def usage_profile(lights_on: Optional[bool], brightness: Optional[int], polling_rate: Optional[int]) -> str:
+    """What the battery life depends on, in a few classes: the lights (off, dim up to 40 %,
+    bright) and the polling rate (up to 1000 Hz, or faster). For example "off/std"."""
+    if lights_on is None:
+        lights = "?"
+    elif not lights_on:
+        lights = "off"
+    else:
+        lights = "dim" if (brightness or 0) <= 40 else "bright"
+    return f"{lights}/{'fast' if (polling_rate or 1000) > 1000 else 'std'}"
+
+
+def profile_label(profile: Optional[str]) -> str:
+    """'Lights off', 'Lights dim · 4K', for the Battery page."""
+    if not profile or "/" not in profile:
+        return "Your use"
+    lights, poll = profile.split("/", 1)
+    text = {"off": "Lights off", "dim": "Lights dim", "bright": "Lights on"}.get(lights, "Your use")
+    return text + (" · fast polling" if poll == "fast" else "")
 
 
 def _kind(charge: ChargeStatus) -> str:
@@ -144,15 +170,16 @@ class BatteryHistory:
     def __init__(self, path: Optional[str] = None) -> None:
         self.path = path or os.path.join(config_dir(), FILE_NAME)
         self._lock = threading.Lock()
-        self._entries: List[list] = []        # [time, level, kind, seen_change (0/1)]
+        self._entries: List[list] = []        # [time, level, kind, seen_change (0/1)(, profile)]
+        self.profile: Optional[str] = None        # usage_profile() now, set by the app
         self._last_seen: Optional[tuple] = None   # (time, level, kind) of the last reading this run
         self._unsaved = False                     # the last save failed: try again
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
             entries = data.get("entries", []) if isinstance(data, dict) else []
-            self._entries = [[float(e[0]), int(e[1]), str(e[2]), int(e[3])] for e in entries
-                             if isinstance(e, list) and len(e) == 4]
+            self._entries = [[float(e[0]), int(e[1]), str(e[2]), int(e[3])] + ([str(e[4])] if len(e) == 5 else [])
+                             for e in entries if isinstance(e, list) and len(e) in (4, 5)]
         except (OSError, ValueError, TypeError, IndexError):
             self._entries = []
 
@@ -174,7 +201,10 @@ class BatteryHistory:
             if changed:
                 # The change happened since the previous reading, a moment ago: its time is right.
                 seen = int(prev is not None and now - prev[0] <= CONTINUOUS_S)
-                self._entries.append([round(now, 1), level, kind, seen])
+                entry = [round(now, 1), level, kind, seen]
+                if self.profile:
+                    entry.append(self.profile)    # the settings the last percent went with
+                self._entries.append(entry)
                 cutoff = now - KEEP_SECONDS
                 self._entries = [e for e in self._entries if e[0] >= cutoff][-KEEP_ENTRIES:]
             entries = list(self._entries)
@@ -210,7 +240,7 @@ class BatteryHistory:
         if kind == FULL:
             return Estimate("full", None)
         if kind == DISCHARGING:
-            per_pct = self._discharge_seconds_per_pct(entries, now)
+            per_pct = self._discharge_seconds_per_pct(entries, now, self.profile)
             if per_pct is None:
                 return Estimate("left", level / 100 * rated_hours(polling_rate) * 3600, "rated")
             return Estimate("left", level * per_pct, "use")
@@ -262,9 +292,10 @@ class BatteryHistory:
         return out
 
     def drain_per_day(self, now: Optional[float] = None) -> Optional[float]:
-        """Average percent used per day over the last 14 days (None: not enough data yet)."""
+        """Percent used per day, weighted like the time left: recent days and the settings of
+        now count the most (None: not enough data yet)."""
         now = time.time() if now is None else now
-        per_pct = self._discharge_seconds_per_pct(self.entries(), now)
+        per_pct = self._discharge_seconds_per_pct(self.entries(), now, self.profile)
         return None if per_pct is None else 86400.0 / per_pct
 
     def last_full(self) -> Optional[float]:
@@ -316,21 +347,30 @@ class BatteryHistory:
             runs.append(cur)
         return runs
 
-    def _discharge_seconds_per_pct(self, entries: List[list], now: float) -> Optional[float]:
-        drop, span = 0, 0.0
-        for run in self._runs([e for e in entries if e[0] >= now - DISCHARGE_WINDOW_S], DISCHARGING):
-            # From the first percentage seen appearing to the last one: the clock time between
-            # them, asleep and app closed included, for the drop between them.
+    def _discharge_seconds_per_pct(self, entries: List[list], now: float,
+                                   profile: Optional[str] = None) -> Optional[float]:
+        """Seconds per percent while discharging. Between each two percentages seen appearing:
+        the clock time (asleep and app closed included) and the drop, weighted by how recent it
+        is and whether the settings then (stored with the later one) were the ones of now."""
+        drop = span = 0.0              # all of it, unweighted: is there enough data at all?
+        w_drop = w_span = 0.0
+        for run in self._runs(entries, DISCHARGING):
             seen = [e for e in run if e[3]]
-            if len(seen) < 2:
-                continue
-            first, last = seen[0], seen[-1]
-            if first[1] > last[1]:
-                drop += first[1] - last[1]
-                span += last[0] - first[0]
-        if drop < MIN_DROP_PCT or span < MIN_SPAN_S:
+            for a, b in zip(seen, seen[1:]):
+                dt, dl = b[0] - a[0], a[1] - b[1]
+                if dt <= 0:
+                    continue
+                drop += dl
+                span += dt
+                then = b[4] if len(b) > 4 else None
+                like = 1.0 if (then is not None and then == profile) else (
+                    WEIGHT_UNKNOWN if then is None or profile is None else WEIGHT_OTHER)
+                w = like * 0.5 ** (max(0.0, now - (a[0] + b[0]) / 2) / HALF_LIFE_S)
+                w_drop += w * dl
+                w_span += w * dt
+        if drop < MIN_DROP_PCT or span < MIN_SPAN_S or w_drop <= 0:
             return None
-        return span / drop
+        return w_span / w_drop
 
     @staticmethod
     def _charge_steps(run: List[list]) -> List[tuple]:

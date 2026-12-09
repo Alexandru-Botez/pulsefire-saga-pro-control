@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 from saga_pro import battery_estimate as B
 from saga_pro import diagnostics
@@ -60,6 +61,7 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertAlmostEqual(est.seconds, 80 * H, delta=2 * H)
         self.assertEqual(est.text(), "~3.5 days left")
 
+    @mock.patch.object(B, "HALF_LIFE_S", float("inf"))        # every day counts the same here
     def test_time_asleep_and_app_closed_count(self):
         self.feed.run(90, 85, 1 * H, D)
         self.feed.wait(20 * H)                      # a night with the app closed: 85 -> 83
@@ -73,6 +75,52 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual(again.estimate(80, D, now=self.feed.t).source, "use")
         with open(self.path, encoding="utf-8") as f:
             self.assertEqual(len(json.load(f)["entries"]), 11)     # one line per change only
+
+    def test_the_settings_of_now_count_the_most(self):
+        """Lights off: 1 % every 3 h; lights on: 1 % an hour. Each estimate follows the
+        settings of now, not the mix of the two."""
+        self.hist.profile = B.usage_profile(False, 30, 1000)
+        self.feed.run(90, 70, 3 * H, D)                 # 60 h with the lights off
+        self.hist.profile = B.usage_profile(True, 100, 1000)
+        self.feed.run(70, 64, 1 * H, D)                 # then 6 h with them on
+        on = self.hist.estimate(64, D, 1000, now=self.feed.t).seconds / 64
+        self.assertAlmostEqual(on, 1 * H, delta=0.35 * H)
+        self.hist.profile = B.usage_profile(False, 30, 1000)                  # off again
+        off = self.hist.estimate(64, D, 1000, now=self.feed.t).seconds / 64
+        self.assertAlmostEqual(off, 3 * H, delta=0.4 * H)
+        self.assertEqual(B.BatteryHistory(self.path).entries()[-1][4], "bright/std")   # kept on disk
+
+    def test_recent_days_count_more_than_old_ones(self):
+        self.feed.run(90, 80, 3 * H, D)                 # three weeks ago: slow
+        self.hist.record(80, C, self.feed.t)            # charged, put away
+        self.feed.wait(21 * 86400)
+        self.feed.run(80, 70, 1 * H, D)                 # now: fast
+        per_pct = self.hist.estimate(70, D, now=self.feed.t).seconds / 70
+        self.assertLess(per_pct, 1.6 * H)               # the flat average would be ~ 50 h / 20 %
+
+    def test_older_history_without_settings_still_counts(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "entries": [[T0 + i * H, 90 - i, "d", 1] for i in range(11)]}, f)
+        hist = B.BatteryHistory(self.path)
+        hist.profile = B.usage_profile(False, 0, 1000)
+        est = hist.estimate(80, D, now=T0 + 10 * H)
+        self.assertEqual(est.source, "use")
+        self.assertAlmostEqual(est.seconds / 80, 1 * H, delta=60)
+
+    def test_a_year_is_kept(self):
+        self.hist.record(90, D, T0)
+        self.hist.record(89, D, T0 + 200 * 86400)       # 200 days later: still there
+        self.assertEqual(len(B.BatteryHistory(self.path).entries()), 2)
+        self.hist.record(88, D, T0 + 400 * 86400)       # over a year: the first one goes
+        self.assertEqual([e[1] for e in B.BatteryHistory(self.path).entries()], [89, 88])
+
+    def test_settings_classes(self):
+        self.assertEqual(B.usage_profile(False, 100, 1000), "off/std")
+        self.assertEqual(B.usage_profile(True, 30, 4000), "dim/fast")
+        self.assertEqual(B.usage_profile(True, 80, None), "bright/std")
+        self.assertEqual(B.profile_label("off/std"), "Lights off")
+        self.assertEqual(B.profile_label("bright/fast"), "Lights on · fast polling")
+        self.assertEqual(B.profile_label(None), "Your use")
 
     def test_lowest_level_of_the_discharge_going_on(self):
         self.assertIsNone(self.hist.discharge_min())

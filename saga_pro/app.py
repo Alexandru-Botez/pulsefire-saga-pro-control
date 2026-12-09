@@ -40,7 +40,7 @@ from .ui.settings_page import SettingsPage
 from .ui.sidebar import BATTERY_ARROWS, Sidebar, battery_times
 from .ui.tray_panel import TrayPanel
 from .battery_alerts import BatteryAlerts
-from .battery_estimate import BatteryHistory, Estimate
+from .battery_estimate import BatteryHistory, Estimate, usage_profile
 from .click_filter import REPRESS_MS, ClickFilterProcess
 from .settings import LOW_ALERT_CHOICES, Settings
 from .mouse_memory import MouseMemory, fingerprint
@@ -1000,9 +1000,18 @@ class SagaProApp:
         threading.Thread(target=self._refresh_worker, args=(silent, self._refresh_gen), name="refresh",
                          daemon=True).start()
 
+    def _usage_profile(self) -> str:
+        """The settings the battery life depends on: lights (as last read from the mouse or
+        set here) and polling rate."""
+        with self.state_lock:
+            table = self.dpi_table
+        cfg = self.light_cfg
+        return usage_profile(cfg.enabled, cfg.brightness, table.polling_rate if table else None)
+
     def _record_battery(self, bat: BatteryInfo) -> None:
         """Battery history for the estimates: a problem there never stops the reading."""
         try:
+            self.battery_history.profile = self._usage_profile()
             self.battery_history.record(bat.level, bat.charge)
         except Exception as exc:
             diagnostics.log_exception("Recording the battery reading failed", exc)

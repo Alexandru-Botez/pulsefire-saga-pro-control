@@ -29,7 +29,7 @@ Closing the window keeps the app in the tray; right-click the tray icon > **Exit
 - **Apply now** tries the changes; **Save to mouse** stores them on the mouse.
 - **Tray icon**: click for a quick panel, double-click for the window, right-click for the menu.
 
-**Battery time** is learned from your own use (time asleep counts too); until there is enough data it shows HyperX's rating. The low-battery notification (5, 10 or 15 %, or off) comes once per discharge.
+**Battery time** is learned from your own use (time asleep counts too), with the time spent with your current lights and polling rate counting the most, so switching the lights off shows up at once. Until there is enough data it shows HyperX's rating. The history is kept for a year. The low-battery notification (5, 10 or 15 %, or off) comes once per discharge.
 
 **Double-click filter**: drops a press that comes less than 20 ms after a release, too fast for a finger. It hides a worn switch but doesn't fix it: if the mouse is under warranty, ask for a replacement.
 
