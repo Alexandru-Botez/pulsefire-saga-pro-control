@@ -1,3 +1,5 @@
+![Pulsefire Saga Pro Control](.github/banner.png)
+
 # Pulsefire Saga Pro Control
 
 [![Tests](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/actions/workflows/tests.yml/badge.svg)](https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/actions/workflows/tests.yml)
