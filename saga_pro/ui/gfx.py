@@ -39,6 +39,32 @@ def mix(c1, c2, t: float) -> RGB:
     return tuple(int(round(a[i] + (b[i] - a[i]) * t)) for i in range(3))  # type: ignore[return-value]
 
 
+def luminance(color) -> float:
+    """Relative luminance (WCAG), 0 (black) to 1 (white)."""
+    def lin(c: int) -> float:
+        c = c / 255.0
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = as_rgb(color)
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def contrast(c1, c2) -> float:
+    """WCAG contrast ratio between two colors, 1 to 21."""
+    a, b = sorted((luminance(c1), luminance(c2)), reverse=True)
+    return (a + 0.05) / (b + 0.05)
+
+
+def readable(color, bg, ratio: float = 3.0) -> str:
+    """`color` lifted towards white just enough to stand out on `bg` (a pure blue LED on a dark
+    card); colors that already do are returned as they are. Only for drawing: the mouse keeps
+    the real color."""
+    for i in range(11):
+        c = mix(color, (255, 255, 255), i * 0.05)
+        if contrast(c, bg) >= ratio:
+            return rgb_to_hex(c)
+    return rgb_to_hex(mix(color, (255, 255, 255), 0.55))
+
+
 def _clamp01(v: float) -> float:
     return 0.0 if v <= 0.0 else (1.0 if v >= 1.0 else v)
 

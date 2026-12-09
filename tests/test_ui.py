@@ -146,6 +146,43 @@ class LightingPageTests(unittest.TestCase):
         self.assertEqual(self.cfg.active.colors[0], QUICK_COLORS[1])
         self.assertIn("preset", self.ctl.changes)
 
+    def test_one_click_on_the_second_color_opens_its_picker(self):
+        self.select("Crimson")
+        self.page._on_effect("alternating")
+        ce = self.page.colors
+        ce._sel = 0
+        ce.redraw()
+        pop = self.open_picker("well", 1)                           # one click, not two
+        self.assertIsNotNone(pop)
+        self.assertEqual(ce._sel, 1)                                 # and the quick colors go to it
+
+    def test_preset_list_shows_a_bar_when_it_scrolls(self):
+        pl = self.page.preset_list
+        pl.redraw()
+        self.assertLessEqual(len(self.cfg.presets), 5)
+        self.assertIsNone(pl.scrollbar)
+        for _ in range(3):
+            self.page.new_preset()
+            pump(self.root)
+            if pl._entry is not None:
+                pl._entry.event_generate("<FocusOut>")              # the new name is kept
+        pl.redraw()
+        pump(self.root)
+        self.assertGreater(len(self.cfg.presets), 5)
+        self.assertIsNotNone(pl.scrollbar)
+        top = pl.scrollbar[0]
+        pl.yview_moveto(1.0)
+        pl._paint_scrollbar()
+        self.assertGreater(pl.scrollbar[0], top)                     # the bar follows the list
+
+    def test_lights_off_still_lets_you_edit(self):
+        self.page.enabled_var.set(False)
+        self.page._on_enabled()
+        pump(self.root)
+        sub = self.page.preview.itemcget(self.page.preview._sub, "text")
+        self.assertIn("still edit", sub)
+        self.assertNotIn("Switch Lights on to edit", sub)
+
     def test_two_color_effect_sets_the_selected_color(self):
         self.select("Crimson")
         self.page._on_effect("alternating")
@@ -396,9 +433,7 @@ class LightingPageTests(unittest.TestCase):
         self.select("Crimson")
         self.page._on_effect("alternating")
         pump(self.root)
-        click(self.page.colors, *self.swatch("well", 1))      # selects color 2
-        pump(self.root)
-        pop = self.open_picker("well", 1)
+        pop = self.open_picker("well", 1)                     # one click on color 2
         pop.set_color("#0000FF")
         pop.close(keep=True)
         pump(self.root)

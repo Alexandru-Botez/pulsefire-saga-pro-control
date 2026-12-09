@@ -516,6 +516,47 @@ def lock_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     return _finish(p, dot)
 
 
+def edit_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A pencil: change it (a color, a preset's name)."""
+    p = _pen(size, color)
+    p.line((4.5, 19.5), (5.6, 15.4), (15.6, 5.4), (18.6, 8.4), (8.6, 18.4), (4.5, 19.5))
+    p.line((13.4, 7.6), (16.4, 10.6))
+    return _finish(p, dot)
+
+
+def close_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A cross: delete, close."""
+    p = _pen(size, color)
+    p.line((6.5, 6.5), (17.5, 17.5))
+    p.line((17.5, 6.5), (6.5, 17.5))
+    return _finish(p, dot)
+
+
+def plus_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """A plus: add (a new preset)."""
+    p = _pen(size, color)
+    p.line((12, 5), (12, 19))
+    p.line((5, 12), (19, 12))
+    return _finish(p, dot)
+
+
+def alert_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """An exclamation mark in a ring: something went wrong."""
+    p = _pen(size, color)
+    p.ring(12, 12, 8.5)
+    p.line((12, 7.5), (12, 12.8))
+    p.solid(lambda k: sd_circle(12 * k, 16.3 * k, 1.25 * k))
+    return _finish(p, dot)
+
+
+def more_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """Three dots in a row: more options (a menu)."""
+    p = _pen(size, color)
+    for x in (5.5, 12, 18.5):
+        p.solid(lambda k, x=x: sd_circle(x * k, 12 * k, 1.9 * k))
+    return _finish(p, dot)
+
+
 def bell_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     """A bell: notifications."""
     p = _pen(size, color)
@@ -548,6 +589,9 @@ for _g in (gauge_glyph, bulb_glyph, battery_line_glyph, sliders_line_glyph):
 refresh_glyph.motion = "loop"   # type: ignore[attr-defined]
 
 NAV_GLYPHS = (gauge_glyph, bulb_glyph, battery_line_glyph, sliders_line_glyph)
+
+# The status line's icons (window footer, tray panel), by kind of message
+STATUS_GLYPHS = {"ok": check_glyph, "error": alert_glyph, "warn": alert_glyph, "busy": refresh_glyph}
 
 
 def stage_dot(size: int, color, ring=None) -> Image:

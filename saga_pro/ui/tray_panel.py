@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING, List, Optional
 from . import icons, theme
 from ..device.protocol import SUPPORTED_POLLING_RATES, ChargeStatus
 from .dpi_overlay import work_area_at_pointer
-from .gfx import rgb_to_hex
+from .gfx import readable, rgb_to_hex
 from .widgets import Button, CellBar, Segmented, StatusChip, Toggle, Tooltip, Ui, cancel_after, led_image, make_label
 from .sidebar import connection_glyph, short_connection
 
@@ -98,7 +98,7 @@ class PanelStage(tk.Canvas):
         dpi, color, enabled, active = self._state
         bw = max(1, px(1))
         if active:
-            ring = color if self.usable else theme.BORDER_STRONG
+            ring = readable(color, theme.SURFACE_2) if self.usable else theme.BORDER_STRONG
             bg = ui.rrect(self._cw, self._ch, px(6), theme.SURFACE_2, theme.SURFACE, ring, bw, volatile=True)
         else:
             bg = ui.rrect(self._cw, self._ch, px(6), theme.SURFACE, theme.SURFACE,
@@ -373,9 +373,10 @@ class TrayPanel:
             return
         cancel_after(self.top, self._note_job)
         self._note_job = None
-        icon, color, fg = {"busy": ("sync", theme.MUTED, theme.MUTED), "ok": ("check", theme.SUCCESS, theme.SUCCESS),
-                           "error": ("error", theme.DANGER, theme.DANGER)}.get(kind, (None, theme.MUTED, theme.MUTED))
-        self.note_icon.configure(text=self.ui.icon(icon) if icon else "", fg=color)
+        fg = {"ok": theme.SUCCESS, "error": theme.DANGER}.get(kind, theme.MUTED)
+        glyph = icons.STATUS_GLYPHS.get(kind)
+        icon = self.ui.glyph(glyph, 13, fg) if glyph else ""
+        self.note_icon.configure(image=icon)
         self.note_icon.pack_configure(padx=(0, self.ui.px(6) if icon else 0))
         self.note_label.configure(text=text, fg=fg)
         self.note = (text, kind)

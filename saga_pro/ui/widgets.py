@@ -105,21 +105,6 @@ class Ui:
         self._volatile: "OrderedDict[Hashable, tk.PhotoImage]" = OrderedDict()
         self._font_objs: Dict[tuple, tkfont.Font] = {}
 
-    # Glyphs from Segoe Fluent Icons / MDL2 Assets, with plain-text fallbacks.
-    ICONS = {
-        "refresh": ("", "↻"),
-        "check": ("", "✓"),
-        "error": ("", "!"),
-        "sync": ("", "…"),
-        "add": ("", "+"),
-        "edit": ("", "✎"),
-        "delete": ("", "×"),
-    }
-
-    def icon(self, name: str) -> str:
-        glyph, fallback = self.ICONS[name]
-        return glyph if self.icon_family else fallback
-
     def px(self, value: float) -> int:
         return int(round(value * self.scale))
 

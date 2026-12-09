@@ -16,7 +16,7 @@ from . import icons, motion, theme
 from ..device.protocol import DPI_STEP, MAX_STAGES, SUPPORTED_POLLING_RATES, DpiStage, clamp_dpi
 from .color_picker import open_color_popover
 from .dpi_scale import DpiScale
-from .gfx import hex_to_rgb, rgb_to_hex
+from .gfx import hex_to_rgb, readable, rgb_to_hex
 from .widgets import (Button, Card, ContextMenu, Led, NumberField, RollingNumber, Segmented, Toggle, Tooltip, Ui,
                       cancel_after, icon_label, make_label)
 
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 DEFAULT_DPIS = (400, 800, 1600, 3200, 6400)
 DEFAULT_COLORS = ((255, 0, 0), (0, 0, 255), (255, 255, 0), (0, 255, 0), (255, 255, 255))
 QUICK_SET = (400, 800, 1600, 3200)
+MORE_BOX, MORE_RIGHT = 22, 6        # the chip's ⋯ menu button: its size, and room on its right
 
 CHIP_H = 70
 CHIP_GAP = 8
@@ -46,7 +47,8 @@ def page_title(parent: tk.Misc, ui: Ui, text: str) -> Tuple[tk.Frame, tk.Frame]:
 
 class StageChip:
     """One DPI stage: LED color (click to change), DPI field and on/off switch. A click on the
-    chip makes it the active stage."""
+    chip makes it the active stage; pointing at it shows a ⋯ button for its menu (the same as a
+    right click)."""
 
     def __init__(self, page: "PerformancePage", parent: tk.Widget, ui: Ui, index: int, width: int) -> None:
         self.page = page
@@ -74,6 +76,11 @@ class StageChip:
                                     font=ui.font("label"), fill=theme.MUTED)
         self.tag = cv.create_text(self.w - px(10), px(19), anchor="e", text="", font=ui.font("label"),
                                   fill=theme.TEXT_2)
+        # The menu button: only while pointing at the chip (or it has the keyboard), top right
+        self._more_hover = False
+        self._more_bg = cv.create_image(self.w - px(MORE_RIGHT), px(19), anchor="e", state="hidden")
+        self._more = cv.create_image(self.w - px(MORE_RIGHT + (MORE_BOX - 16) / 2), px(19), anchor="e",
+                                     state="hidden")
         self.field = NumberField(cv, ui, self.dpi_text, self._on_field_commit, self._on_field_step,
                                  width=74, height=26)
         cv.create_window(px(10), px(49), window=self.field, anchor="w")
@@ -82,9 +89,10 @@ class StageChip:
         Tooltip(self.dot, ui, lambda: f"Stage {self.index + 1} LED color · click to change")
         Tooltip(self.switch, ui, lambda: "Stage on: the DPI button on the mouse goes through it. "
                                          "Off: skipped.")
-        cv.bind("<Button-1>", lambda e: (cv.focus_set(), self._pick_active()))
+        cv.bind("<Button-1>", self._on_click)
         cv.bind("<Enter>", lambda e: self._set_hover(True))
-        cv.bind("<Leave>", lambda e: self._set_hover(False))
+        cv.bind("<Leave>", lambda e: self._set_hover(self._pointer_inside()))
+        cv.bind("<Motion>", lambda e: self._set_more_hover(self._on_more(e.x, e.y)))
         cv.bind("<FocusIn>", lambda e: self._set_focus(True))
         cv.bind("<FocusOut>", lambda e: self._set_focus(False))
         # The stage's menu and its shortcuts (shown in the menu)
@@ -110,15 +118,66 @@ class StageChip:
     def _pick_active(self) -> None:
         self.app.set_active_stage(self.index)
 
+    def _on_click(self, e: tk.Event) -> None:
+        self.canvas.focus_set()
+        if self.more_shown and self._on_more(e.x, e.y):
+            px = self.ui.px
+            cv = self.canvas
+            self.open_menu(cv.winfo_rootx() + self.w - px(MORE_RIGHT + MORE_BOX), cv.winfo_rooty() + px(19 + 12))
+        else:
+            self._pick_active()
+
+    def _pointer_inside(self) -> bool:
+        # Leave also comes when the pointer goes onto the field, the switch or the LED in the chip
+        cv = self.canvas
+        try:
+            x, y = cv.winfo_pointerxy()
+            return 0 <= x - cv.winfo_rootx() < self.w and 0 <= y - cv.winfo_rooty() < self.h
+        except tk.TclError:
+            return False
+
+    def _on_more(self, x: int, y: int) -> bool:
+        px = self.ui.px
+        right = self.w - px(MORE_RIGHT)
+        return right - px(MORE_BOX) - px(2) <= x <= right + px(2) and abs(y - px(19)) <= px(MORE_BOX) / 2 + px(2)
+
+    @property
+    def more_shown(self) -> bool:
+        return self._hover or self._focus
+
     def _set_hover(self, hover: bool) -> None:
         if hover != self._hover:
             self._hover = hover
+            self._more_hover = self._more_hover and hover
             self._paint_bg()
+            self._paint_more()
+
+    def _set_more_hover(self, hover: bool) -> None:
+        if hover != self._more_hover:
+            self._more_hover = hover
+            self._paint_more()
 
     def _set_focus(self, focus: bool) -> None:
         if focus != self._focus:
             self._focus = focus
             self._paint_bg()
+            self._paint_more()
+
+    def _paint_more(self) -> None:
+        """⋯ while pointing at the chip, in place of "Active" (the colored outline still says it);
+        a pill behind it when pointed at."""
+        ui, px, cv = self.ui, self.ui.px, self.canvas
+        shown = self.more_shown
+        bg = theme.SURFACE_2 if self.active else theme.SURFACE
+        hot = shown and self._more_hover
+        cv.itemconfigure(self._more, state="normal" if shown else "hidden",
+                         image=ui.glyph(icons.more_glyph, 16, theme.TEXT if hot else theme.TEXT_2))
+        if hot:
+            cv.itemconfigure(self._more_bg, state="normal",
+                             image=ui.rrect(px(MORE_BOX), px(MORE_BOX), px(5), theme.SURFACE_HOVER, bg))
+        else:
+            cv.itemconfigure(self._more_bg, state="hidden")
+        cv.itemconfigure(self.tag, state="hidden" if shown else "normal")
 
     def copy_dpi(self) -> None:
         cv = self.canvas
@@ -197,8 +256,10 @@ class StageChip:
         ui = self.ui
         bw = max(1, ui.px(1))
         if self.active and not self._focus:
-            # The stage's own color around the active chip: any color can come in, so volatile.
-            img = ui.rrect(self.w, self.h, ui.px(6), theme.SURFACE_2, theme.BG, self.hex_color, bw, volatile=True)
+            # The stage's own color around the active chip, lifted if too dark to see on the card
+            # (pure blue); any color can come in, so volatile.
+            ring = readable(self.hex_color, theme.SURFACE_2)
+            img = ui.rrect(self.w, self.h, ui.px(6), theme.SURFACE_2, theme.BG, ring, bw, volatile=True)
         else:
             border = theme.TEXT_2 if self._focus else (theme.BORDER_STRONG if self._hover else theme.BORDER)
             img = ui.rrect(self.w, self.h, ui.px(6), theme.SURFACE_2 if self.active else theme.SURFACE, theme.BG,
@@ -213,6 +274,7 @@ class StageChip:
         cv = self.canvas
         cv.itemconfigure(self.label, fill=theme.TEXT if self.active else (theme.MUTED if enabled else theme.TEXT_OFF))
         cv.itemconfigure(self.tag, text="Active" if self.active else "")
+        self._paint_more()
         self.dot.set_bg(bg)
         self.dot.set(self.hex_color if enabled else theme.DISABLED, glow=(1.0 if self.active else 0.5) if enabled else 0,
                      hollow=not enabled)
@@ -299,7 +361,7 @@ class PerformancePage:
             Tooltip(b, ui, lambda v=val: f"Set the active stage to {v} DPI")
 
         # One scale for all stages
-        self.scale = DpiScale(self.frame, ui, width, self._on_scale)
+        self.scale = DpiScale(self.frame, ui, width, self._on_scale, on_activate=app.set_active_stage)
         self.scale.pack(pady=(px(2), 0))
 
         # A chip per stage

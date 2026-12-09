@@ -38,6 +38,8 @@ RGB = Tuple[int, int, int]
 # Scroll-wheel LED area in assets/header_mouse_<h>.png, as fractions of the picture
 WHEEL_BOX = (0.16, 0.39, 0.36, 0.66)
 PREVIEW_IMAGE_HEIGHT = 65
+PREVIEW_H = 84            # the preview band on top of the editor (room for the Speed slider under it)
+SCROLLBAR_W = 3           # the preset list's bar, when it has more presets than fit
 FRAME_MS = 40
 
 
@@ -251,7 +253,7 @@ class ColorEditor(tk.Canvas):
                     self._imgs.append(img)
                     self.create_image(x, cy, image=img, anchor="w", tags=(tag, "hit"))
             hint = ("Pick a quick color, or click the color box for any shade" if mode == "one"
-                    else "Select 1 or 2, then pick a color")
+                    else "Click 1 or 2 to change it · quick colors go to the one in red")
             self.create_text(0, self._height - px(4), text=hint, anchor="sw", font=ui.font("tiny"), fill=theme.MUTED)
         elif mode == "gradient":
             x0, y0, x1, y1 = self._bar()
@@ -310,8 +312,9 @@ class ColorEditor(tk.Canvas):
         elif number is not None:
             self.create_text(x + px(6) + chip + px(6), cy, text=str(number), anchor="w", font=ui.font("small"),
                              fill=theme.TEXT_3, tags=tags)
-        self.create_text(x + w - px(12), cy, text=ui.icon("edit"), font=ui.font("icon_small"),
-                         fill=theme.TEXT if hover else theme.TEXT_3, tags=tags)
+        pen = ui.glyph(icons.edit_glyph, 13, theme.TEXT if hover else theme.TEXT_3)
+        self._imgs.append(pen)
+        self.create_image(x + w - px(12), cy, image=pen, tags=tags)
 
     # ---- interaction ------------------------------------------------------------
     def _hit(self, e: tk.Event) -> Optional[Tuple[str, int]]:
@@ -389,11 +392,8 @@ class ColorEditor(tk.Canvas):
                 return
             kind, i = hit
             if kind == "well":
-                if mode == "two" and i != self._sel:
-                    self._sel = i
-                    self.redraw()
-                else:
-                    self._pick(i, f"well:{i}")
+                self._sel = i                       # one click: picked, and the quick colors' target
+                self._pick(i, f"well:{i}")
             elif kind == "quick":
                 self._set_color(self._target_index(), QUICK_COLORS[i])
         elif mode == "gradient":
@@ -455,6 +455,7 @@ class PresetList(tk.Canvas):
         self._imgs: List[tk.PhotoImage] = []
         self._entry: Optional[tk.Entry] = None
         self._confirm: Optional[str] = None       # id of the preset whose row asks "Delete?"
+        self.scrollbar: Optional[Tuple[float, float]] = None     # the bar's top and bottom, while shown
         self._confirm_job: Optional[str] = None
         self.bind("<Motion>", self._on_motion)
         self.bind("<Escape>", lambda e: self.cancel_delete())
@@ -561,7 +562,28 @@ class PresetList(tk.Canvas):
     def _on_wheel(self, e: tk.Event) -> str:
         if self.ui.px(self.ROW_H) * len(self.page.cfg.presets) > self.winfo_height():
             self.yview_scroll(-1 if e.delta > 0 else 1, "units")
+            self._paint_scrollbar()
         return "break"
+
+    def _paint_scrollbar(self) -> None:
+        """A thin bar on the right edge while there are more presets than fit (more than 5)."""
+        self.delete("sbar")
+        px = self.ui.px
+        total = px(self.ROW_H) * len(self.page.cfg.presets)
+        h = self.winfo_height()
+        if h <= 1:
+            h = int(self.cget("height"))
+        if total <= h:
+            self.scrollbar = None
+            return
+        top = self.canvasy(0)
+        y0 = top + top / total * h
+        y1 = y0 + max(px(16), h * h / total)
+        x = self._width - px(2)
+        pad = px(3)
+        self.create_line(x, y0 + pad, x, y1 - pad, width=px(SCROLLBAR_W), capstyle="round", fill=theme.DIM,
+                         tags=("sbar",))
+        self.scrollbar = (y0 - top, y1 - top)
 
     def ensure_visible(self, i: int) -> None:
         rh = self.ui.px(self.ROW_H)
@@ -569,12 +591,14 @@ class PresetList(tk.Canvas):
         h = max(1, self.winfo_height())
         if total <= h:
             self.yview_moveto(0)
+            self._paint_scrollbar()
             return
         top = self.canvasy(0)
         if i * rh < top:
             self.yview_moveto(i * rh / total)
         elif (i + 1) * rh > top + h:
             self.yview_moveto(((i + 1) * rh - h) / total)
+        self._paint_scrollbar()
 
     def redraw(self) -> None:
         if self._entry is not None:
@@ -607,9 +631,11 @@ class PresetList(tk.Canvas):
             self.create_text(px(42), y + rh / 2, text=p.name, anchor="w", font=ui.font("small"),
                              fill=theme.TEXT if is_active else theme.TEXT_2)
             if is_active or hov:
-                for tag, icon, dx in (("delete", "delete", 14), ("rename", "edit", 38)):
-                    self.create_text(self._width - px(dx), y + rh / 2, text=ui.icon(icon), font=ui.font("icon_small"),
-                                     fill=theme.TEXT_3, tags=(tag,), activefill=WHITE)
+                for tag, glyph, dx in (("delete", icons.close_glyph, 16), ("rename", icons.edit_glyph, 38)):
+                    rest, hot = ui.glyph(glyph, 13, theme.TEXT_3), ui.glyph(glyph, 13, WHITE)
+                    self._imgs += [rest, hot]
+                    self.create_image(self._width - px(dx), y + rh / 2, image=rest, activeimage=hot, tags=(tag,))
+        self._paint_scrollbar()
 
     def _draw_confirm(self, y: int, preset: Preset) -> None:
         """A row asking "Delete?", with Cancel and a red Delete on the right."""
@@ -856,8 +882,8 @@ class LightingPage:
         phdr = tk.Frame(self.left_box, bg=theme.SURFACE)
         phdr.pack(fill="x", pady=(px(16), px(6)))
         make_label(phdr, ui, "Presets", "label", theme.MUTED, theme.SURFACE).pack(side="left")
-        Button(phdr, ui, f"{ui.icon('add')} New", self.new_preset, variant="chip", width=60, height=24, radius=4,
-               bg=theme.SURFACE).pack(side="right")
+        Button(phdr, ui, "New", self.new_preset, variant="chip", width=60, height=24, radius=4,
+               bg=theme.SURFACE, icon=icons.plus_glyph, icon_size=12, icon_gap=4).pack(side="right")
         self.preset_list = PresetList(self.left_box, ui, inner_l, self)
         self.preset_list.pack(fill="both", expand=True)
 
@@ -866,7 +892,7 @@ class LightingPage:
         inner_r = right_w - 2 * pad
         self.right_card, self.right_box = panel(body, ui, right_w, body_h, padx=pad, pady=14)
         self.right_card.pack(side="right", anchor="n")
-        self.preview = LedPreview(self.right_box, ui, inner_r, 92, mouse_photo)
+        self.preview = LedPreview(self.right_box, ui, inner_r, PREVIEW_H, mouse_photo)
         self.preview.pack(anchor="w")
         on_mouse = tk.Frame(self.preview, bg=theme.BG)
         lbl = make_label(on_mouse, ui, "On the mouse", "label", theme.TEXT_2, theme.BG, cursor="hand2")
@@ -956,7 +982,7 @@ class LightingPage:
 
     def _update_caption(self) -> None:
         if not self.enabled_var.get():
-            self.preview.set_caption("Lights off", "Switch Lights on to edit the effect.")
+            self.preview.set_caption("Lights are off", "You can still edit presets, then switch Lights on.")
         elif self.preview_var.get():
             self.preview.set_caption("Live preview", "Shown on the mouse too while this page is open.")
         else:

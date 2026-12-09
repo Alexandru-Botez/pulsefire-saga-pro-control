@@ -1000,14 +1000,11 @@ class SagaProApp:
             time.sleep(max(0.0, period - (time.monotonic() - now)))
 
     def _set_status(self, msg: str, kind: str = "info") -> None:
-        icon, color = {
-            "ok": ("check", theme.SUCCESS),
-            "error": ("error", theme.DANGER),
-            "busy": ("sync", theme.MUTED),
-            "warn": ("error", theme.WARNING),
-        }.get(kind, (None, theme.MUTED))
+        color = {"ok": theme.SUCCESS, "error": theme.DANGER, "busy": theme.MUTED,
+                 "warn": theme.WARNING}.get(kind, theme.MUTED)
+        glyph = icons.STATUS_GLYPHS.get(kind)
         self._status = (msg, kind)
-        self.status_icon.configure(text=self.ui.icon(icon) if icon else "", fg=color)
+        self.status_icon.configure(image=self.ui.glyph(glyph, 13, color) if glyph else "")
         self.status_text.configure(text=msg, fg=theme.DANGER if kind == "error" else theme.MUTED)
         panel = getattr(self, "tray_panel", None)
         if panel is not None:

@@ -57,6 +57,20 @@ class DpiScaleTests(unittest.TestCase):
         self.assertEqual(self.scale._dpi(self.scale.marker_x(3)), self.changes[-1][1])
         self.assertEqual(self.scale._active, 1)                      # still the active stage
 
+    def test_a_click_on_a_marker_makes_it_active(self):
+        activated = []
+        self.scale._on_activate = activated.append
+        y = self.ui.px(44)
+        x = self.scale.marker_x(2)
+        drag(self.scale, x, y, x + self.ui.px(2), steps=2)          # a click, the hand shaking a little
+        self.assertEqual(activated, [2])
+        self.assertEqual(self.changes, [])                           # its DPI stays as it was
+        click(self.scale, self.scale.marker_x(2), self.ui.px(100))  # under the ticks: not on a marker
+        self.assertEqual(activated, [2])
+        self.scale._focus_idx = 3
+        self.scale._activate(self.scale._focus_idx)                  # Enter
+        self.assertEqual(activated, [2, 3])
+
     def test_ticks_light_up_in_a_wave_for_changes_from_outside(self):
         motion.set_animations(True)
         self.addCleanup(motion.set_animations, None)
@@ -253,7 +267,32 @@ class WindowPagesTests(unittest.TestCase):
         self.assertTrue(chip.menu.is_open)
         chip.menu.close()
         self.assertFalse(chip.menu.is_open)
+        # ⋯ only while pointing at the chip, in place of "Active"; a left click on it opens the menu
+        cv = chip.canvas
+        self.assertEqual(cv.itemcget(chip._more, "state"), "hidden")
+        chip._set_hover(True)
+        self.assertEqual(cv.itemcget(chip._more, "state"), "normal")
+        self.assertEqual(cv.itemcget(chip.tag, "state"), "hidden")
+        x0, y0, x1, y1 = cv.bbox(chip._more)
+        click(cv, (x0 + x1) / 2, (y0 + y1) / 2)
+        self.assertTrue(chip.menu.is_open)
+        self.assertEqual(app.active_stage_var.get(), 2)
+        chip.menu.close()
+        chip._set_hover(False)
+        self.assertEqual(cv.itemcget(chip.tag, "state"), "normal")
         app.hide_window()
+
+    def test_the_active_outline_stays_visible_with_a_dark_color(self):
+        from saga_pro.ui import theme
+        from saga_pro.ui.gfx import contrast, readable
+        self.assertLess(contrast("#0000FF", theme.SURFACE_2), 3)
+        lifted = readable("#0000FF", theme.SURFACE_2)
+        self.assertGreaterEqual(contrast(lifted, theme.SURFACE_2), 3)
+        r, g, b = int(lifted[1:3], 16), int(lifted[3:5], 16), int(lifted[5:7], 16)
+        self.assertTrue(b > r and b > g)                             # still blue
+        self.assertEqual(readable("#FFFF00", theme.SURFACE_2), "#FFFF00")   # bright ones stay as they are
+        app = self.start(FakeMouse())
+        self.assertEqual(app.stage_rows[1].color, (0, 0, 255))      # the mouse keeps the real color
 
     def test_save_to_mouse_says_saved(self):
         app = self.start(FakeMouse())

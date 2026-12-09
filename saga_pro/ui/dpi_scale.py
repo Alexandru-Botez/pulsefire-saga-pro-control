@@ -18,6 +18,7 @@ from .widgets import Ui, led_image
 AXIS = (200, 400, 800, 1600, 3200, 6400, 12800, 26000)
 TICKS = 121                 # one major tick every 10
 GRAB_PX = 14                # how close to a marker a press has to be to pick it up
+CLICK_SLOP = 4              # moving less than this between press and release is a click, not a drag
 
 # Rows, in 96-DPI px from the top
 LABEL_Y = (10, 25)          # DPI over each marker; two rows so close markers stay readable
@@ -44,7 +45,8 @@ def axis_label(dpi: int) -> str:
 
 class DpiScale(tk.Canvas):
     def __init__(self, parent: tk.Misc, ui: Ui, width: int,
-                 on_change: Callable[[int, int, bool], None], bg: str = theme.BG) -> None:
+                 on_change: Callable[[int, int, bool], None], bg: str = theme.BG,
+                 on_activate: Optional[Callable[[int], None]] = None) -> None:
         self.ui = ui
         px = ui.px
         self._cw, self._ch = px(width), px(HEIGHT)
@@ -52,6 +54,9 @@ class DpiScale(tk.Canvas):
                          takefocus=1)
         self._bgc = bg
         self._on_change = on_change
+        self._on_activate = on_activate     # a click on a marker without dragging it
+        self._press_x: Optional[int] = None
+        self._moved = False
         self._x0, self._x1 = px(SIDE), self._cw - px(SIDE)
         self._stages: List[Tuple[int, str, bool]] = []
         self._active = 0
@@ -96,6 +101,8 @@ class DpiScale(tk.Canvas):
         self.bind("<Next>", lambda e: self._nudge(-10))
         self.bind("<Up>", lambda e: self._cycle(1))
         self.bind("<Down>", lambda e: self._cycle(-1))
+        for seq in ("<Return>", "<KP_Enter>"):
+            self.bind(seq, lambda e: self._activate(self._focus_idx))
         self.bind("<FocusIn>", lambda e: self._set_focus(True))
         self.bind("<FocusOut>", lambda e: self._set_focus(False))
         self.bind("<Destroy>", lambda e: motion.stop(self._wave, finish=False), add="+")
@@ -264,19 +271,32 @@ class DpiScale(tk.Canvas):
         if idx is None:
             return
         self._drag = self._focus_idx = idx
+        self._press_x, self._moved = e.x, False
         self.configure(cursor="sb_h_double_arrow")
         self._redraw()
 
     def _on_motion_drag(self, e: tk.Event) -> None:
-        if self._drag is not None:
-            self._move(self._drag, self._dpi(e.x), False)
+        if self._drag is None:
+            return
+        if not self._moved and abs(e.x - (self._press_x or e.x)) < self.ui.px(CLICK_SLOP):
+            return                              # not a drag yet: the hand shakes a little on a click
+        self._moved = True
+        self._move(self._drag, self._dpi(e.x), False)
 
     def _on_release(self, e: tk.Event) -> None:
         if self._drag is None:
             return
         idx, self._drag = self._drag, None
-        self._move(idx, self._dpi(e.x), True)
+        if self._moved:
+            self._move(idx, self._dpi(e.x), True)
+        else:
+            self._activate(idx)                 # a click: that stage becomes the active one
         self._on_hover(e)
+
+    def _activate(self, idx: int) -> str:
+        if self._on_activate is not None and 0 <= idx < len(self._stages):
+            self._on_activate(idx)
+        return "break"
 
     def _on_hover(self, e: tk.Event) -> None:
         if self._drag is None:
