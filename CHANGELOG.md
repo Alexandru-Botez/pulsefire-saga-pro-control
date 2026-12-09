@@ -12,6 +12,10 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **Tray panel, status line**: after a change in the panel its last line says *Saving...*, then *Saved to the mouse* or what went wrong (say, the mouse is asleep). While the mouse can't be reached, the DPI stages, polling rate and Lights switch are dimmed and do nothing.
 - **Click a marker on the DPI scale** to make that stage the active one (dragging still changes its DPI; Enter does it from the keyboard).
 - **Preset list scrollbar**: a thin bar on the right when there are more presets than fit.
+- **Color picker, before and after**: once the color changes, the swatch shows the color before next to the new one; a click on the one before goes back to it.
+- **Battery, Health**: pointing at the "Same settings" line shows the week or month and its drain. The line is drawn smooth and its color says where it goes: green down, blue level, amber up.
+- **Battery, Charges**: all the recorded charges, three at a time: the wheel or ‹ › go back through them ("4–6 of 8").
+- **Sidebar**: a click on the Battery or DPI tile opens its page; pointing at a page shows its shortcut (Ctrl+1 to Ctrl+4).
 - **Keyboard**: the effect tiles and the preset list can be reached with Tab. Arrows pick an effect or a preset, F2 renames a preset, Delete asks to delete it (Enter confirms). Switches turn with Enter as well as Space.
 
 ### Changed
@@ -22,6 +26,9 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - The tray panel's last line now says the lights are saved to the mouse too.
 - Settings: the line under "Show DPI changes on screen" is gone (the same words show when pointing at the title, like the other settings).
 - **Active stage outline**: a dark LED color (like pure blue) is drawn lighter around the active card and in the tray panel, so it stands out; the mouse keeps the real color.
+- **Color picker**: the ring that marks the color is whole in the corners of the shade square (it was cut off for pure colors), and the hex code is in a rounded field like the DPI fields.
+- **Battery, 1 year**: a › at the end of the rows that open on a click.
+- **Settings**: "Notify when fully charged" is a row of its own with its switch on the right like the others; an (i) after a title says it explains itself when pointed at; the on-screen DPI switch has the same name everywhere ("Show DPI on screen"), the tray menu included.
 - **Two colors**: one click on color 1 or 2 opens its picker (it took two).
 - **Lights off**: the preview says you can still edit presets, then switch Lights on (it said to switch them on first).
 - **One icon family**: the pencil, cross and plus on the Lighting page and the status line's icons are drawn like the rest of the app's icons instead of coming from a Windows font.

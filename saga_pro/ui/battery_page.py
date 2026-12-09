@@ -338,6 +338,9 @@ class LevelChart(tk.Canvas):
             if self.first_data is None:
                 self.first_data = next((t for t, v, *_ in cols if v is not None), None)
                 empty_rows += self.first_data is None
+            if any(c[1] is not None for c in cols):          # a row with data opens on a click: say so
+                self.create_text(x1, names + strip / 2, text="›", anchor="e", font=ui.font("label"),
+                                 fill=theme.MUTED, tags=("plot", "open_hint"))
             if start <= now < end:
                 xn = x_of(now)
                 self.create_line(xn, top, xn, base, fill=theme.BORDER_STRONG, dash=(2, 3), tags=("plot",))
@@ -670,6 +673,15 @@ class BatteryPage:
         self.tab_seg.place(relx=1.0, x=0, y=0, anchor="ne")
         self.health_texts: Dict[str, str] = {}  # texts shown on Health (tests)
         self.charge_rows: List[tuple] = []      # texts shown on Charges (tests)
+        self.charge_first = 0                   # the first charge shown: the wheel and ‹ › go through them all
+        self._charges: List[Charge] = []
+        self._now = 0.0
+        self._spark: List[Tuple[float, float, float, float]] = []   # Health line: (x, y, time, %/d)
+        self._spark_period = 30
+        self.health_hover: Optional[str] = None  # what pointing at the line shows (tests)
+        self.info.bind("<Motion>", self._on_info_motion)
+        self.info.bind("<Leave>", lambda _e: self._show_spark_point(None))
+        self.info.bind("<MouseWheel>", self._on_info_wheel)
         Tooltip(self.info, ui, self._info_tip, width=300)
         self.refresh()
 
@@ -723,10 +735,11 @@ class BatteryPage:
             self.full_tile.set(day_label(last_full, now), sub)
 
         self._draw_chart(hist, now, forecast)
+        self._charges, self._now = charges, now
         if self.tab == "health":
             self._draw_health(hist, charges, now)
         else:
-            self._draw_charges(charges[:CHARGE_ROWS], now)
+            self._draw_charges(charges, now)
 
     def _draw_chart(self, hist, now: float, forecast: Optional[Tuple[str, float, int]]) -> None:
         """The last days with the forecast, the year folded, or 3 months of it."""
@@ -794,6 +807,8 @@ class BatteryPage:
         self.refresh()
 
     def _info_tip(self) -> str:
+        if self.health_hover is not None:
+            return ""                           # pointing at the line: its value is on the card
         if self.tab == "charges":
             return ("The last charges: when, from what level to what level, how long it took to charge and "
                     "how long the charge lasted.")
@@ -880,20 +895,24 @@ class BatteryPage:
             c.create_text(x, px(31), text=value, anchor="w", font=ui.font("big"),
                           fill=theme.MUTED if value == "--" else theme.TEXT)
         period, word = 30, "Monthly"
-        pts: List[Tuple[int, float]] = []
+        pts: List[Tuple[int, float, float]] = []          # (block, %/d, start of the block)
         if hist.profile:
             months = hist.drain_by_period(now, hist.profile, 30, HEALTH_POINTS)
-            pts = [(k, v) for k, (_t, v) in enumerate(months) if v is not None]
+            pts = [(k, v, t) for k, (t, v) in enumerate(months) if v is not None]
             if len(pts) < 3:
                 period, word = 7, "Weekly"
                 weeks = hist.drain_by_period(now, hist.profile, 7, HEALTH_POINTS)
-                pts = [(k, v) for k, (_t, v) in enumerate(weeks) if v is not None]
+                pts = [(k, v, t) for k, (t, v) in enumerate(weeks) if v is not None]
+        self._spark_period = period
         if pts:
             first, last = pts[0][1], pts[-1][1]
             trend = f"{first:.0f} → {last:.0f} %/d" if len(pts) > 1 else f"{last:.0f} %/d"
             rising = len(pts) > 1 and last > first * 1.15
+            falling = len(pts) > 1 and last < first * 0.95
         else:
-            trend, rising = "--", False
+            trend, rising, falling = "--", False, False
+        # The line's color says where it goes: amber up (more than 15 %), green down, blue level
+        line_color = theme.WARNING if rising else (theme.SUCCESS if falling else theme.INFO)
         # "Same settings 15 → 13 %/d", then the line to the right edge
         y_row = px(67)
         c.create_text(0, y_row, text="Same settings", anchor="w", font=ui.font("label"), fill=theme.MUTED)
@@ -903,38 +922,114 @@ class BatteryPage:
         x0, x1 = x + ui.measure(trend, "body") + px(16), w - px(4)
         y0, y1 = y_row - px(9), y_row + px(9)
         r = px(2.5)
+        self._spark = []
         if len(pts) > 1:
-            lo, hi = min(v for _k, v in pts), max(v for _k, v in pts)
+            lo, hi = min(v for _k, v, _t in pts), max(v for _k, v, _t in pts)
             span = (hi - lo) or 1.0
             k0, k1 = pts[0][0], pts[-1][0]
-            xy: List[float] = []
-            for k, v in pts:
-                xy += [x0 + (x1 - x0) * (k - k0) / (k1 - k0), y1 - (y1 - y0) * (v - lo) / span]
-            c.create_line(*xy, fill=theme.INFO, width=max(1, px(2)), capstyle="round", joinstyle="round")
-            c.create_oval(xy[-2] - r, xy[-1] - r, xy[-2] + r, xy[-1] + r, width=0, fill=theme.INFO)
+            for k, v, t in pts:
+                self._spark.append((x0 + (x1 - x0) * (k - k0) / (k1 - k0), y1 - (y1 - y0) * (v - lo) / span, t, v))
+            # Smooth (anti-aliased) like the level chart, on a layer the size of the line's box
+            pad = px(4)
+            bx0, by0 = int(x0 - pad), int(y0 - pad)
+            layer = StrokeLayer(int(x1 - x0 + 2 * pad) + 1, int(y1 - y0 + 2 * pad) + 1)
+            layer.polyline([(x - bx0, y - by0) for x, y, _t, _v in self._spark], line_color, max(1.5, 2 * ui.scale))
+            layer.dot(self._spark[-1][0] - bx0, self._spark[-1][1] - by0, r, line_color)
+            self._spark_img = tk.PhotoImage(data=layer.png_base64(veil=theme.SURFACE))
+            c.create_image(bx0, by0, anchor="nw", image=self._spark_img)
+            c.create_oval(0, 0, 0, 0, width=0, fill=line_color, state="hidden", tags=("spark_dot",))
         else:                     # one point or none: where the line will be, until there is one
             c.create_line(x0, y_row, x1, y_row, fill=theme.TRACK, dash=(2, 4))
             if pts:
                 c.create_oval(x1 - r, y_row - r, x1 + r, y_row + r, width=0, fill=theme.INFO)
         caption = (f"{word} drain with your settings · lower is better" if len(pts) > 1
                    else "The line fills in week by week")
-        c.create_text(0, h - px(6), text=caption, anchor="w", font=ui.font("label"), fill=theme.MUTED)
+        c.create_text(0, h - px(6), text=caption, anchor="w", font=ui.font("label"), fill=theme.MUTED,
+                      tags=("caption",))
+        self._caption = caption
+        self.health_hover = None
         self.health_texts = {"cycles": f"{cycles:.1f}", "lasts": lasts, "trend": trend, "caption": caption}
+
+    def _on_info_motion(self, e: tk.Event) -> None:
+        """Pointing at the Health line: the week or month under the pointer and its drain."""
+        if self.tab != "health" or not self._spark:
+            return
+        px = self.ui.px
+        xs = [p[0] for p in self._spark]
+        if not (xs[0] - px(8) <= e.x <= xs[-1] + px(8) and abs(e.y - px(67)) <= px(16)):
+            self._show_spark_point(None)
+            return
+        self._show_spark_point(min(range(len(xs)), key=lambda i: abs(xs[i] - e.x)))
+
+    def _show_spark_point(self, i: Optional[int]) -> None:
+        c, px = self.info, self.ui.px
+        if self.tab != "health" or not self._spark:
+            return
+        if i is None:
+            c.itemconfigure("spark_dot", state="hidden")
+            c.itemconfigure("caption", text=self._caption, fill=theme.MUTED)
+            self.health_hover = None
+            return
+        x, y, t, v = self._spark[i]
+        r = px(3.5)
+        c.coords("spark_dot", x - r, y - r, x + r, y + r)
+        c.itemconfigure("spark_dot", state="normal")
+        lt = time.localtime(t)
+        when = (time.strftime("%B %Y", lt) if self._spark_period == 30
+                else "Week of " + time.strftime("%d %b", lt).lstrip("0"))
+        self.health_hover = f"{when} · {v:.0f} %/d"
+        c.itemconfigure("caption", text=self.health_hover, fill=theme.TEXT)
 
     # ---- the last charges -------------------------------------------------------------
 
+    def _on_info_wheel(self, e: tk.Event) -> str:
+        if self.tab == "charges":
+            self.scroll_charges(-1 if e.delta > 0 else 1)
+        return "break"
+
+    def scroll_charges(self, rows: int) -> None:
+        """Older (positive) or newer charges, `rows` at a time; the newest are first."""
+        top = max(0, len(self._charges) - CHARGE_ROWS)
+        first = max(0, min(top, self.charge_first + rows))
+        if first != self.charge_first:
+            self.charge_first = first
+            self._draw_charges(self._charges, self._now)
+
     def _draw_charges(self, charges: List[Charge], now: float) -> None:
-        """A line a charge: the day, the levels, how long it took and how long it lasted."""
+        """A line a charge: the day, the levels, how long it took and how long it lasted. Three at
+        a time, the newest first; the wheel or ‹ › go back through all of them."""
         c, ui, px = self.info, self.ui, self.ui.px
         c.delete("all")
         w = int(c.cget("width"))
         c.create_text(0, px(7), text="Last charges", anchor="w", font=ui.font("label"), fill=theme.MUTED)
         self.charge_rows = []
+        self.charge_pager = ""
         if not charges:
             c.create_text(0, px(40), anchor="w", font=ui.font("small"), fill=theme.MUTED,
                           text="No charge recorded yet: this fills in as you use the mouse.")
             return
-        for i, ch in enumerate(charges):
+        self.charge_first = max(0, min(self.charge_first, len(charges) - CHARGE_ROWS))
+        first = self.charge_first
+        if len(charges) > CHARGE_ROWS:          # ‹ 4–6 of 9 › after the title
+            last = min(len(charges), first + CHARGE_ROWS)
+            self.charge_pager = f"{first + 1}–{last} of {len(charges)}"
+            x = ui.measure("Last charges", "label") + px(14)
+            for text, step, on in (("‹", -CHARGE_ROWS, first > 0), (None, 0, False),
+                                   ("›", CHARGE_ROWS, last < len(charges))):
+                if text is None:
+                    c.create_text(x, px(7), text=self.charge_pager, anchor="w", font=ui.font("label"),
+                                  fill=theme.TEXT_2)
+                    x += ui.measure(self.charge_pager, "label") + px(8)
+                    continue
+                item = c.create_text(x, px(7), text=text, anchor="w", font=ui.font("body"),
+                                     fill=theme.TEXT if on else theme.DISABLED,
+                                     activefill=theme.ACCENT if on else theme.DISABLED)
+                if on:
+                    c.tag_bind(item, "<Button-1>", lambda _e, s=step: self.scroll_charges(s))
+                    c.tag_bind(item, "<Enter>", lambda _e: c.configure(cursor="hand2"))
+                    c.tag_bind(item, "<Leave>", lambda _e: c.configure(cursor=""))
+                x += ui.measure(text, "body") + px(8)
+        for i, ch in enumerate(charges[first:first + CHARGE_ROWS]):
             y = px(30 + i * 24)                   # under the switch
             c.create_line(0, y, w, y, fill=theme.HAIRLINE)
             yc = y + px(12)

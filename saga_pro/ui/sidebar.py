@@ -16,6 +16,7 @@ from ..version import __version__
 from .widgets import Button, GlyphMotion, StatusChip, Tooltip, Ui, led_image, make_label
 
 PAGES = ("Performance", "Lighting", "Battery", "Settings")
+PAGE_INDEX = {name: i for i, name in enumerate(PAGES)}
 NAV_H = 36
 PAD = 14
 TILE_H = 66
@@ -79,6 +80,7 @@ class NavItem(tk.Canvas):
         self.bind("<Destroy>", lambda e: self._motion.cancel(), add="+")
         self.bind("<FocusIn>", lambda e: self._set(focus=True))
         self.bind("<FocusOut>", lambda e: self._set(focus=False))
+        self.tip = Tooltip(self, ui, lambda: f"{label} · Ctrl+{index + 1}")      # the page's shortcut
         self._paint()
 
     def _set(self, hover: Optional[bool] = None, focus: Optional[bool] = None) -> None:
@@ -132,16 +134,20 @@ class NavItem(tk.Canvas):
 
 class MiniTile(tk.Canvas):
     """Battery / DPI read-out at the top of the sidebar: icon and label, the value (with an arrow
-    or the stage LED after it) and a line under it."""
+    or the stage LED after it) and a line under it. With `on_click`, a click (or Enter) opens
+    its page; pointing at it brightens its outline."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, label: str, width: int, height: int = TILE_H,
-                 glyph=None) -> None:
+                 glyph=None, on_click: Optional[Callable[[], None]] = None) -> None:
         self.ui = ui
         px = ui.px
         w, h = px(width), px(height)
-        super().__init__(parent, width=w, height=h, bg=theme.SIDEBAR, highlightthickness=0, bd=0)
-        self.create_image(0, 0, anchor="nw", image=ui.rrect(w, h, px(6), theme.SURFACE, theme.SIDEBAR,
-                                                            theme.BORDER, max(1, px(1))))
+        super().__init__(parent, width=w, height=h, bg=theme.SIDEBAR, highlightthickness=0, bd=0,
+                         cursor="hand2" if on_click else "", takefocus=1 if on_click else 0)
+        self._tile_w, self._tile_h = w, h
+        self._hover = self._focus = False
+        self._bg = self.create_image(0, 0, anchor="nw")
+        self._paint_bg()
         self._room = w - px(17)                 # for the line under the value: 10 px left, 7 right
         self._glyph = glyph
         self._motion = GlyphMotion(self, glyph, self._paint_icon)
@@ -159,10 +165,33 @@ class MiniTile(tk.Canvas):
         self._breath = -1.0
         self._arrow_color: Optional[str] = None
         self._arrow_level = -1.0
-        self.bind("<Enter>", lambda e: self._motion.enter())
-        self.bind("<Leave>", lambda e: self._motion.leave())
+        self.bind("<Enter>", lambda e: (self._motion.enter(), self._set_hover(True)))
+        self.bind("<Leave>", lambda e: (self._motion.leave(), self._set_hover(False)))
         self.bind("<Destroy>", lambda e: self._motion.cancel(), add="+")
+        self.on_click = on_click
+        if on_click is not None:
+            for seq in ("<Button-1>", "<Return>", "<KeyPress-space>"):
+                self.bind(seq, lambda e: on_click())
+            self.bind("<FocusIn>", lambda e: self._set_focus(True))
+            self.bind("<FocusOut>", lambda e: self._set_focus(False))
         self._paint_icon()
+
+    def _set_hover(self, hover: bool) -> None:
+        if self.on_click is not None and hover != self._hover:
+            self._hover = hover
+            self._paint_bg()
+
+    def _set_focus(self, focus: bool) -> None:
+        if focus != self._focus:
+            self._focus = focus
+            self._paint_bg()
+
+    def _paint_bg(self) -> None:
+        px = self.ui.px
+        border = theme.FOCUS if self._focus else (theme.BORDER_STRONG if self._hover else theme.BORDER)
+        fill = theme.SURFACE_HOVER if self._hover else theme.SURFACE
+        self.itemconfigure(self._bg, image=self.ui.rrect(self._tile_w, self._tile_h, px(6), fill, theme.SIDEBAR, border,
+                                                         max(1, px(1))))
 
     def _paint_icon(self) -> None:
         if self._glyph is not None:
@@ -257,9 +286,12 @@ class Sidebar:
         tiles = tk.Frame(box, bg=theme.SIDEBAR)
         tiles.pack(fill="x", pady=(px(12), 0))
         tw = (inner - 6) // 2
-        self.batt_tile = MiniTile(tiles, ui, "Battery", tw, glyph=icons.battery_line_glyph)
+        # (a click opens the Battery page, or Performance for the DPI)
+        self.batt_tile = MiniTile(tiles, ui, "Battery", tw, glyph=icons.battery_line_glyph,
+                                  on_click=lambda: on_page(PAGE_INDEX["Battery"]))
         self.batt_tile.pack(side="left")
-        self.dpi_tile = MiniTile(tiles, ui, "DPI", inner - 6 - tw, glyph=icons.target_line_glyph)
+        self.dpi_tile = MiniTile(tiles, ui, "DPI", inner - 6 - tw, glyph=icons.target_line_glyph,
+                                 on_click=lambda: on_page(PAGE_INDEX["Performance"]))
         self.dpi_tile.pack(side="right")
 
         # Pages

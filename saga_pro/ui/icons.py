@@ -549,6 +549,15 @@ def alert_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     return _finish(p, dot)
 
 
+def info_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
+    """An i in a ring: there is more to read when pointing at it."""
+    p = _pen(size, color)
+    p.ring(12, 12, 8.5)
+    p.line((12, 11), (12, 16.5))
+    p.solid(lambda k: sd_circle(12 * k, 7.6 * k, 1.25 * k))
+    return _finish(p, dot)
+
+
 def bell_glyph(size: int, color, t: float = 0.0, dot=None) -> Image:
     """A bell: notifications."""
     p = _pen(size, color)

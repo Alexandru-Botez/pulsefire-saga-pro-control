@@ -1,6 +1,7 @@
 """
 Dark in-app color picker: a small panel that opens next to the color being edited, with a
-shade square (saturation / brightness), a hue bar, a hex field, recent colors and Done.
+shade square (saturation / brightness), a hue bar, the color before and after (a click on the
+one before goes back to it), a hex field, recent colors and Done.
 
 Every change is reported at once (`on_change(color, final)`), so the mouse and the preview
 follow while dragging. Done, Enter or a click outside keeps the color; Esc puts the original
@@ -139,6 +140,7 @@ class ColorPopover:
     HUE_H = 12
     PAD = 14
     PANEL = theme.SURFACE
+    SWATCH_W, FIELD_W, ROW_H = 40, 92, 30
 
     def __init__(self, master: tk.Misc, ui: Ui, color: str, on_change: Callable[[str, bool], None],
                  anchor: Box, title: str = "LED color", recents: Optional[List[str]] = None,
@@ -167,6 +169,10 @@ class ColorPopover:
         body = tk.Frame(top, bg=self.PANEL, padx=px(self.PAD), pady=px(self.PAD - 2))
         body.pack(padx=1, pady=1)
         self.w, self.sv_h = px(self.WIDTH), px(self.SV_H)
+        # The shade square sits inside its canvas with half a ring of room all around (lined up
+        # with the hue bar), so the ring stays whole in the corners
+        self.inset = m = px(16) // 2
+        self.sq_w = self.w - 2 * m
 
         hdr = tk.Frame(body, bg=self.PANEL)
         hdr.pack(fill="x", pady=(0, px(8)))
@@ -174,16 +180,16 @@ class ColorPopover:
         make_label(hdr, ui, "Esc to undo", "tiny", theme.MUTED, self.PANEL).pack(side="right")
 
         # shade square: hue fill + white (saturation) and black (brightness) overlays
-        sv = self.sv = tk.Canvas(body, width=self.w, height=self.sv_h, bg=self.PANEL, highlightthickness=0, bd=0,
-                                 cursor="crosshair")
+        sv = self.sv = tk.Canvas(body, width=self.w, height=self.sv_h + 2 * m, bg=self.PANEL, highlightthickness=0,
+                                 bd=0, cursor="crosshair")
         sv.pack()
-        self._sv_fill = sv.create_rectangle(0, 0, self.w, self.sv_h, width=0)
-        w, h = self.w, self.sv_h
-        sv.create_image(0, 0, anchor="nw", image=ui.pixels(("cp-white", w, h), lambda: _overlay_white(w, h)))
-        sv.create_image(0, 0, anchor="nw", image=ui.pixels(("cp-black", w, h), lambda: _overlay_black(w, h)))
+        w, h = self.sq_w, self.sv_h
+        self._sv_fill = sv.create_rectangle(m, m, m + w, m + h, width=0)
+        sv.create_image(m, m, anchor="nw", image=ui.pixels(("cp-white", w, h), lambda: _overlay_white(w, h)))
+        sv.create_image(m, m, anchor="nw", image=ui.pixels(("cp-black", w, h), lambda: _overlay_black(w, h)))
         rad = px(8)
         k = rad + 1
-        for corner, (cx, cy) in enumerate(((0, 0), (w - k, 0), (0, h - k), (w - k, h - k))):
+        for corner, (cx, cy) in enumerate(((m, m), (m + w - k, m), (m, m + h - k), (m + w - k, m + h - k))):
             sv.create_image(cx, cy, anchor="nw", image=ui.gfx_image(
                 ("cp-corner", k, rad, self.PANEL, corner), lambda corner=corner: _corner(k, rad, self.PANEL, corner)))
         ring = px(14)
@@ -210,18 +216,31 @@ class ColorPopover:
         # swatch · hex · Done
         row = tk.Frame(body, bg=self.PANEL)
         row.pack(fill="x", pady=(px(12), 0))
-        self.swatch = tk.Canvas(row, width=px(30), height=px(30), bg=self.PANEL, highlightthickness=0, bd=0)
+        # Before | after: once the color changed, the left half keeps the one before, and a click
+        # on it goes back to it
+        self.swatch = tk.Canvas(row, width=px(self.SWATCH_W), height=px(self.ROW_H), bg=self.PANEL,
+                                highlightthickness=0, bd=0)
         self.swatch.pack(side="left")
         self._swatch_img = self.swatch.create_image(0, 0, anchor="nw")
+        self.swatch.bind("<Button-1>", self._on_swatch)
+        self.swatch.bind("<Motion>", lambda e: self.swatch.configure(
+            cursor="hand2" if self.changed and e.x < px(self.SWATCH_W) / 2 else ""))
+        # The hex code in a rounded field like the app's number fields
+        fw, fh = px(self.FIELD_W), px(self.ROW_H)
+        self.field = tk.Canvas(row, width=fw, height=fh, bg=self.PANEL, highlightthickness=0, bd=0, cursor="xterm")
+        self.field.pack(side="left", padx=(px(10), 0))
+        self._field_bg = self.field.create_image(0, 0, anchor="nw")
         self.hex_var = tk.StringVar(value=self.color)
-        self.entry = tk.Entry(row, textvariable=self.hex_var, width=9, font=ui.font("field"), bd=0, relief="flat",
-                              bg=theme.FIELD, fg=theme.TEXT, insertbackground=theme.TEXT,
-                              selectbackground=theme.ACCENT, selectforeground=WHITE,
-                              highlightthickness=max(1, px(1)), highlightcolor=theme.ACCENT,
-                              highlightbackground=theme.BORDER_STRONG)
-        self.entry.pack(side="left", padx=(px(10), 0), ipady=px(5), ipadx=px(4))
+        self.entry = tk.Entry(self.field, textvariable=self.hex_var, width=8, font=ui.font("field"), bd=0,
+                              relief="flat", bg=theme.FIELD, fg=theme.TEXT, insertbackground=theme.TEXT,
+                              selectbackground=theme.ACCENT, selectforeground=WHITE, highlightthickness=0)
+        self.field.create_window(px(9), fh // 2, window=self.entry, anchor="w", width=fw - px(16))
+        self.field.bind("<Button-1>", lambda e: self.entry.focus_set())
+        self._field_focus = False
+        self._paint_field()
         self.entry.bind("<KeyRelease>", self._on_typing)
-        self.entry.bind("<FocusOut>", lambda e: self._commit_entry())
+        self.entry.bind("<FocusIn>", lambda e: self._set_field_focus(True), add="+")
+        self.entry.bind("<FocusOut>", lambda e: (self._set_field_focus(False), self._commit_entry()))
         self.done_btn = Button(row, ui, "Done", lambda: self.close(keep=True), variant="primary", width=68,
                                height=30, radius=8, bg=self.PANEL)
         self.done_btn.pack(side="right")
@@ -273,6 +292,36 @@ class ColorPopover:
             return img
         return self.ui.gfx_image(("cp-ring", d), build)
 
+    @property
+    def changed(self) -> bool:
+        return self.color.upper() != self.original.upper()
+
+    def _swatch_image(self, w: int, h: int, before: str, after: str, split: bool) -> Image:
+        img = Image(w, h)
+        r = self.ui.px(8)
+        img.fill(sd_round_rect(0.5, 0.5, w - 0.5, h - 0.5, r), theme.BORDER_STRONG)
+        inner = sd_round_rect(1.5, 1.5, w - 1.5, h - 1.5, r - 1)
+        img.fill(inner, after)
+        if split:
+            mid = w / 2.0
+            img.fill(lambda x, y: max(inner(x, y), x - mid), before)
+        return img
+
+    def _on_swatch(self, e: tk.Event) -> None:
+        if self.changed and e.x < self.ui.px(self.SWATCH_W) / 2:
+            self.set_color(self.original, final=True)          # back to the color before
+
+    def _set_field_focus(self, focus: bool) -> None:
+        self._field_focus = focus
+        self._paint_field()
+
+    def _paint_field(self) -> None:
+        px = self.ui.px
+        border = theme.FOCUS if self._field_focus else theme.BORDER_STRONG
+        self._field_photo = self.ui.rrect(px(self.FIELD_W), px(self.ROW_H), px(6), theme.FIELD, self.PANEL, border,
+                                          max(1, px(1)))
+        self.field.itemconfigure(self._field_bg, image=self._field_photo)
+
     def _dot(self, d: int, color: str) -> Image:
         img = Image(d, d)
         c = d / 2.0
@@ -283,11 +332,14 @@ class ColorPopover:
     def _refresh(self, move_entry: bool) -> None:
         px = self.ui.px
         self.sv.itemconfigure(self._sv_fill, fill=rgb_to_hex(_hue_rgb(self.h)))
-        self.sv.coords(self._sv_ring, self.s * (self.w - 1), (1 - self.v) * (self.sv_h - 1))
+        m = self.inset
+        self.sv.coords(self._sv_ring, m + self.s * (self.sq_w - 1), m + (1 - self.v) * (self.sv_h - 1))
         self.hue.coords(self._hue_thumb, self._hue_x0 + self.h * self._hue_w, self._thumb_r)
-        sw = px(30)
-        self._swatch_photo = self.ui.rrect(sw, sw, px(8), self.color, self.PANEL, theme.BORDER_STRONG,
-                                           max(1, px(1)), volatile=True)
+        sw, sh = px(self.SWATCH_W), px(self.ROW_H)
+        split = self.changed
+        self._swatch_photo = self.ui.gfx_image(
+            ("cp-swatch", sw, sh, self.original, self.color, split),
+            lambda: self._swatch_image(sw, sh, self.original, self.color, split), volatile=True)
         self.swatch.itemconfigure(self._swatch_img, image=self._swatch_photo)
         if move_entry:
             self.hex_var.set(self.color)
@@ -357,8 +409,9 @@ class ColorPopover:
         self._emit(final)
 
     def _sv_drag(self, e: tk.Event) -> None:
-        self.s = max(0.0, min(1.0, e.x / max(1, self.w - 1)))
-        self.v = 1.0 - max(0.0, min(1.0, e.y / max(1, self.sv_h - 1)))
+        m = self.inset
+        self.s = max(0.0, min(1.0, (e.x - m) / max(1, self.sq_w - 1)))
+        self.v = 1.0 - max(0.0, min(1.0, (e.y - m) / max(1, self.sv_h - 1)))
         self.color = self._from_hsv()
         self._refresh(move_entry=True)
         self._emit(final=False)

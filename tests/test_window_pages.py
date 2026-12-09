@@ -155,6 +155,14 @@ class WindowPagesTests(unittest.TestCase):
         self.assertTrue(app.lighting_page._visible)
         app.select_page(A.PAGE_SETTINGS)
         self.assertFalse(app.lighting_page._visible)                 # the animation stops
+        # The Battery and DPI tiles open their pages; the pages' hints say their shortcut
+        click(app.sidebar.batt_tile, 20, 20)
+        self.assertEqual(app.page_var.get(), A.PAGE_BATTERY)
+        click(app.sidebar.dpi_tile, 20, 20)
+        self.assertEqual(app.page_var.get(), A.PAGE_DASHBOARD)
+        self.assertEqual(app.sidebar.batt_tile.cget("cursor"), "hand2")
+        self.assertEqual([item.tip.text() for item in app.sidebar.items],
+                         ["Performance · Ctrl+1", "Lighting · Ctrl+2", "Battery · Ctrl+3", "Settings · Ctrl+4"])
         app.hide_window()
 
     def test_sidebar_shows_the_mouse(self):
@@ -364,6 +372,8 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual([r[0] for r in chart._rows], [BP._month_start(first, 3 * k) for k in range(4)])
         self.assertEqual(chart._rows[-1][1], BP._month_start(t, 1))
         self.assertGreater(chart.points, 0)
+        with_data = sum(any(c[1] is not None for c in row[4]) for row in chart._rows)
+        self.assertEqual(len(chart.find_withtag("open_hint")), with_data)   # a › on the rows that open
         self.assertEqual(chart.forecast, ("left", t + est.seconds <= BP._month_start(t, 1), day))
         last = chart._rows[3]
         x = last[5](t - 86400)                                       # pointing at yesterday, in the last row
@@ -487,8 +497,39 @@ class WindowPagesTests(unittest.TestCase):
         page.show_tab("health")
         self.assertEqual(page.health_texts["caption"], "Weekly drain with your settings · lower is better")
         self.assertEqual(page.health_texts["trend"], "8 → 16 %/d")
-        lines = [i for i in page.info.find_all() if page.info.type(i) == "line"]
-        self.assertEqual(len(page.info.coords(lines[0])), 2 * 3)       # a point a week
+        self.assertEqual(len(page._spark), 3)                         # a point a week, drawn smooth
+        self.assertTrue([i for i in page.info.find_all() if page.info.type(i) == "image"])
+        from saga_pro.ui import theme
+        self.assertEqual(page.info.itemcget("spark_dot", "fill"), theme.WARNING)   # 8 → 16: going up
+        x, y, t, v = page._spark[1]
+        page._on_info_motion(types.SimpleNamespace(x=int(x), y=int(y)))   # pointing at the second week
+        self.assertEqual(page.health_hover, "Week of " + time.strftime("%d %b", time.localtime(t)).lstrip("0")
+                         + f" · {v:.0f} %/d")
+        self.assertEqual(page._info_tip(), "")                       # no hint over the value
+        page._show_spark_point(None)
+        self.assertEqual(page.info.itemcget("caption", "text"), page.health_texts["caption"])
+
+    def test_battery_page_goes_through_all_the_charges(self):
+        from saga_pro.battery_estimate import Charge
+        app = self.start(FakeMouse())
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        page.show_tab("charges")
+        now = time.time()
+        charges = [Charge(start=now - (k + 1) * 86400, from_level=20, to_level=100, took=3600.0,
+                          unplugged=now - (k + 1) * 86400 + 3600, lasted=80000.0) for k in range(7)]
+        page._charges, page._now = charges, now
+        page._draw_charges(charges, now)
+        self.assertEqual(len(page.charge_rows), 3)
+        self.assertEqual(page.charge_pager, "1–3 of 7")
+        page.scroll_charges(3)                                       # ›
+        self.assertEqual(page.charge_pager, "4–6 of 7")
+        page.scroll_charges(3)
+        self.assertEqual(page.charge_pager, "5–7 of 7")              # the last three
+        page._on_info_wheel(types.SimpleNamespace(delta=120))        # wheel up: one newer
+        self.assertEqual(page.charge_pager, "4–6 of 7")
+        page.scroll_charges(-10)
+        self.assertEqual(page.charge_pager, "1–3 of 7")
 
     def test_battery_page_rated_estimate_has_no_forecast(self):
         app = self.start(FakeMouse())                                # no history: HyperX's rating
@@ -510,8 +551,8 @@ class WindowPagesTests(unittest.TestCase):
             for child in w.winfo_children():
                 walk(child)
         walk(page.card)
-        for title in ("Start with Windows", "Show DPI changes on screen", "Low battery notifications",
-                      "Also when fully charged", "Double-click filter", "Diagnostics log"):
+        for title in ("Start with Windows", "Show DPI on screen", "Low battery notifications",
+                      "Notify when fully charged", "Double-click filter", "Diagnostics log"):
             self.assertIn(title, texts)
         self.assertNotIn("Battery notifications", texts)
         for gone in ("Start minimized", "the level on the right", "worn switch", "What the app did",
@@ -519,7 +560,8 @@ class WindowPagesTests(unittest.TestCase):
             self.assertFalse([t for t in texts if gone in t], gone)
         self.assertIn("worn switch", page.filter_tip)
         self.assertIn("errors", page.log_tip)
-        self.assertEqual(len(page.tiles), 5)                        # an icon for each setting
+        self.assertEqual(len(page.tiles), 6)                        # an icon for each setting
+        self.assertEqual(len(page.info_icons), 4)                   # (i) after the titles with a hint
         perf = []
 
         def walk_perf(w):

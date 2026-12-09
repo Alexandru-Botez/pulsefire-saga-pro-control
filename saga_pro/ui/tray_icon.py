@@ -435,7 +435,7 @@ class WindowsTrayIcon:
         device interface is plugged in or removed (USB cable, wireless dongle...).
         `on_open_log` adds "Open log" to the menu; `on_set_low_alert(pct)` (0 = off) and
         `on_toggle_full_alert` add the "Battery alerts" submenu; `on_toggle_dpi_overlay` adds
-        "Show on screen" to the DPI stage submenu; `on_toggle_click_filter` adds "Double-click filter".
+        "Show DPI on screen" to the DPI stage submenu; `on_toggle_click_filter` adds "Double-click filter".
         `on_click` is a single left click on the icon (the quick panel); a double click then calls
         `on_open`. Without it, both open the window.
         """
@@ -572,7 +572,7 @@ class WindowsTrayIcon:
         if self._on_toggle_dpi_overlay is not None:
             user32.AppendMenuW(dpi_sub, MF_SEPARATOR, 0, None)
             flags = MF_STRING | (MF_CHECKED if spec.dpi_overlay else 0)
-            user32.AppendMenuW(dpi_sub, flags, self.ID_DPI_OVERLAY, "Show on screen")
+            user32.AppendMenuW(dpi_sub, flags, self.ID_DPI_OVERLAY, "Show DPI on screen")
         dpi_label = "DPI stage" + (f"\t{spec.dpi_summary}" if spec.dpi_summary else "")
         user32.AppendMenuW(menu, MF_POPUP, dpi_sub, dpi_label)
         if spec.active_color is not None:

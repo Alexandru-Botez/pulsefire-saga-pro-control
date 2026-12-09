@@ -118,7 +118,7 @@ class TrayItemTests(unittest.TestCase):
                 mock.patch.object(T.user32, "SetForegroundWindow"), mock.patch.object(T.user32, "PostMessageW"):
             tray._show_context_menu()
         self.assertEqual(toggled, [True])
-        item = next(a for a in appended if a[3] == "Show on screen")
+        item = next(a for a in appended if a[3] == "Show DPI on screen")
         self.assertTrue(item[1] & T.MF_CHECKED)
         self.assertEqual(item[2], tray.ID_DPI_OVERLAY)
 

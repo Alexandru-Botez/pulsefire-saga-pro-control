@@ -2,8 +2,8 @@
 Settings page: start with Windows, the on-screen DPI indicator, the battery notifications, the
 double-click filter, the diagnostics log and the version. Each switch is bound to the same
 variable as the tray panel's (the battery notifications are also in the tray icon's menu). Each
-setting has its icon in a small tile on the left; the DPI indicator, the filter and the log explain
-themselves when pointed at.
+setting has its icon in a small tile on the left and its control on the right; an (i) after a
+title says it explains itself when pointed at.
 """
 
 from __future__ import annotations
@@ -43,12 +43,16 @@ class SettingsPage:
         body = card.body
         self._first = True
         self.tiles: list = []
+        self.info_icons: list = []           # the (i) after titles with a hint (tests)
         self._row(body, "Start with Windows", icon=icons.power_glyph,
                   toggle=(app.startup_var, app._on_startup_checkbox))
-        self._row(body, "Show DPI changes on screen", icon=icons.screen_glyph,
+        self._row(body, "Show DPI on screen", icon=icons.screen_glyph,
                   tip="Shows the new DPI at the bottom of the screen for a moment when the stage changes.",
                   toggle=(app.dpi_overlay_var, app._on_dpi_overlay_switch))
         self._battery_row(body)
+        self._row(body, "Notify when fully charged", icon=icons.battery_line_glyph,
+                  tip="A Windows notification when the battery is full, so you can unplug the cable.",
+                  toggle=(self.full_var, self._on_full))
         self.filter_tip = (f"For a worn switch that clicks twice when pressed once: a second click less than "
                            f"{REPRESS_MS:.0f} ms after the first, faster than any finger, is dropped. Works for "
                            f"every mouse on this PC.")
@@ -67,7 +71,7 @@ class SettingsPage:
         self.refresh()
 
     def _battery_row(self, parent: tk.Widget) -> None:
-        """Low battery notifications (off, 5, 10, 15 %), and when fully charged."""
+        """Low battery notifications: off, 5, 10 or 15 % (when fully charged: the next row)."""
         ui, px, app = self.ui, self.ui.px, self.app
         self.alert_var = tk.IntVar(value=app.settings.get("low_battery_alert"))
         self.full_var = tk.BooleanVar(value=app.settings.get("full_charge_alert"))
@@ -81,13 +85,8 @@ class SettingsPage:
         self._tile(row, icons.bell_glyph)
         holder = tk.Frame(row, bg=theme.SURFACE)
         holder.pack(side="left", fill="x", expand=True)
+        self.alert_seg.pack_configure(anchor="center")
         make_label(holder, ui, "Low battery notifications", "body", theme.TEXT, theme.SURFACE).pack(anchor="w")
-        full = tk.Frame(holder, bg=theme.SURFACE)
-        full.pack(anchor="w", pady=(px(6), 0))
-        Toggle(full, ui, self.full_var, self._on_full, width=26, height=14).pack(side="left")
-        lbl = make_label(full, ui, "Also when fully charged", "label", theme.TEXT_2, theme.SURFACE, cursor="hand2")
-        lbl.pack(side="left", padx=(px(8), 0))
-        lbl.bind("<Button-1>", lambda e: (self.full_var.set(not self.full_var.get()), self._on_full()))
 
     def _on_alert(self, pct: int) -> None:
         self.app.set_low_alert(pct)
@@ -141,14 +140,23 @@ class SettingsPage:
             self._tile(row, icon)
         holder = tk.Frame(row, bg=theme.SURFACE)
         holder.pack(side="left", fill="x", expand=True)
-        lbl = make_label(holder, ui, title, "body", theme.TEXT, theme.SURFACE)
-        lbl.pack(anchor="w")
+        line = tk.Frame(holder, bg=theme.SURFACE)
+        line.pack(anchor="w")
+        lbl = make_label(line, ui, title, "body", theme.TEXT, theme.SURFACE)
+        lbl.pack(side="left")
         if toggle is not None:
             var, command = toggle
             lbl.configure(cursor="hand2")
             lbl.bind("<Button-1>", lambda e, v=var, c=command: (v.set(not v.get()), c()))
         if tip:
             Tooltip(lbl, ui, lambda: tip, width=300)
+            # (i): there is more to read when pointing at it
+            img = ui.glyph(icons.info_glyph, 13, theme.MUTED)
+            info = tk.Label(line, image=img, bg=theme.SURFACE, bd=0)
+            info.image = img            # type: ignore[attr-defined]  # keep a reference
+            info.pack(side="left", padx=(px(6), 0))
+            Tooltip(info, ui, lambda: tip, width=300)
+            self.info_icons.append(info)
         if desc:
             make_label(holder, ui, desc, "tiny", theme.MUTED, theme.SURFACE, justify="left", anchor="w",
                        wraplength=px(self._inner - control_w - 40 - TILE - TILE_GAP)).pack(anchor="w", pady=(px(2), 0))

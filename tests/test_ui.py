@@ -336,6 +336,29 @@ class LightingPageTests(unittest.TestCase):
         self.assertEqual(self.page._tips["apply"], "Nothing to apply")
 
     # ---- color picker ----------------------------------------------------------------
+    def test_picker_ring_stays_whole_and_the_color_before_comes_back(self):
+        self.select("Crimson")
+        before = self.cfg.active.colors[0].upper()
+        pop = self.open_picker()
+        pop.set_color("#0000FF")                              # top right corner of the shade square
+        pump(self.root)
+        x, y = pop.sv.coords(pop._sv_ring)
+        r = self.ui.px(14) / 2
+        self.assertGreaterEqual(x + r, 0)
+        self.assertLessEqual(x + r, int(pop.sv.cget("width")))     # the whole ring inside the canvas
+        self.assertGreaterEqual(y - r, 0)
+        self.assertTrue(pop.changed)
+        ev(pop.swatch, "<Button-1>", self.ui.px(pop.SWATCH_W) * 0.75, 5)   # the new half: nothing
+        self.assertEqual(pop.color, "#0000FF")
+        ev(pop.swatch, "<Button-1>", self.ui.px(pop.SWATCH_W) * 0.25, 5)   # the half with the color before
+        pump(self.root)
+        self.assertEqual(pop.color.upper(), before)
+        self.assertFalse(pop.changed)
+        self.assertEqual(self.cfg.active.colors[0].upper(), before)
+        self.assertEqual(pop.entry.master, pop.field)         # the hex code in its rounded field
+        pop.close(keep=True)
+        pump(self.root)
+
     def test_color_well_opens_the_picker_and_follows_the_drag(self):
         self.select("Crimson")
         before = self.cfg.active.colors[0]
