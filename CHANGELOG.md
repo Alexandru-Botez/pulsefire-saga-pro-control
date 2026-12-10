@@ -9,6 +9,15 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ### Changed
 - The pages in the sidebar no longer show a hint when pointed at (their shortcuts, Ctrl+1 to Ctrl+4, are in the README).
+- **Battery chart**:
+  - Under 20 % is a red dashed line instead of a red band, and the area under the line turns red only where the level was under 20 %.
+  - The time before the history starts is lightly hatched, so it doesn't read as an empty battery.
+  - **New forecast**: the line goes on in the battery's color and fades out, a thin dotted line marks the day it should be empty (or full), and a tag names it ("Empty Sun 13"). No more dashed line and red dot.
+
+### Fixed
+- **Battery chart**:
+  - The line between two months under the chart no longer runs into the day numbers (it touched the 30 or the 1).
+  - The hours on battery before a charge were drawn blue, as if charging, up to the first reading on the cable.
 
 ## [2.1] - 2026-12-09
 

@@ -412,7 +412,7 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page.chart_title.cget("text"), "Level · " + BP.months_label(*last[:2]))
         self.assertEqual(page.back_link.winfo_manager(), "pack")
         self.assertEqual(chart._rows, [])                            # the line, like the 90 days
-        self.assertEqual(chart.forecast, ("left", True, day))
+        self.assertEqual(chart.forecast, ("left", True, f"Empty {day}"))
         seg = page.range_seg                                         # "1 year" clicked again: the year
         self.assertIn("_range_clicked", seg.bind("<Button-1>"))
         click = types.SimpleNamespace(x=seg._x(4) + 5, y=5)
@@ -471,12 +471,13 @@ class WindowPagesTests(unittest.TestCase):
         page.range_seg._select(0)
         self.assertEqual(page.chart.forecast, ("left", False, f"Empty {day} →"))
         page.range_seg._select(2)
-        self.assertEqual(page.chart.forecast, ("left", True, day))
+        self.assertEqual(page.chart.forecast, ("left", True, f"Empty {day}"))   # on a tag, the line fading out
+        self.assertEqual(len(page.chart.find_withtag("forecast_label")), 2)
         self.assertFalse(page.chart._zoomed)
         page.range_seg._select(3)                                    # 90 days: the forecast zoomed in
         self.assertEqual(page.chart_title.cget("text"), "Level · last 90 days")
         self.assertGreater(page.chart.points, 0)
-        self.assertEqual(page.chart.forecast, ("left", True, day))
+        self.assertEqual(page.chart.forecast, ("left", True, f"Empty {day}"))
         self.assertTrue(page.chart._zoomed)
         self.assertIn(time.strftime("%b", time.localtime(t)), page.chart.axis_rows)   # weeks, the months
         self.check_year(page, t, est, day)

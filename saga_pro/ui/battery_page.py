@@ -89,6 +89,24 @@ def months_label(start: float, end: float) -> str:
     return f"{time.strftime('%b', a)} {a.tm_year} – {time.strftime('%b', b)} {b.tm_year}"
 
 
+LOW_LINE = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.55))     # the 20 % line
+HATCH = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.05))           # time with no data
+
+
+FADE_STEPS = 24
+FADE_TO = 0.85                      # how far the forecast's color goes towards the card's at its end
+
+
+def _fade_line(layer: StrokeLayer, a: Tuple[float, float], b: Tuple[float, float], color: str,
+               width: float) -> None:
+    """A line from a to b in `color` that fades out towards b: the forecast, less sure further on."""
+    (xa, ya), (xb, yb) = a, b
+    for k in range(FADE_STEPS):
+        f0, f1 = k / FADE_STEPS, (k + 1) / FADE_STEPS
+        c = rgb_to_hex(mix(color, theme.SURFACE, FADE_TO * f0))
+        layer.polyline([(xa + (xb - xa) * f0, ya + (yb - ya) * f0), (xa + (xb - xa) * f1, ya + (yb - ya) * f1)],
+                       c, width)
+
 def _midnight(t: float) -> float:
     lt = time.localtime(t)
     return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
@@ -175,9 +193,11 @@ class LevelChart(tk.Canvas):
         n = max(1, int(round(xn - x0)))
         cols = curve(start, now, n)
         self._view = (start, now, end, cols, forecast, xn)
-        low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.07))
         y20 = self._y(theme.LOW_BATTERY_PCT)
-        self.create_rectangle(x0, y20, x1, h, width=0, fill=low, tags=("plot",))
+        first_k = next((k for k, c in enumerate(cols) if c[1] is not None), None)
+        no_data_x = x0 + first_k if first_k is not None else xn          # where the history starts
+        if no_data_x > x0 + px(4):                          # before it: hatched, not "empty battery"
+            self._hatch(x0, self._top, no_data_x, h)
         days = self._draw_axis(start, now, end)
         if days is not None:                                # today, a shade lighter
             self.create_rectangle(days[0], self._top - px(4), days[1], h, width=0,
@@ -191,7 +211,10 @@ class LevelChart(tk.Canvas):
         grid = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.07))
         for level in (100, 50, theme.LOW_BATTERY_PCT):
             y = self._y(level)
-            self.create_line(x0, y, x1, y, fill=grid, tags=("plot",))
+            if level == theme.LOW_BATTERY_PCT:              # low battery: a red dashed line
+                self.create_line(x0, y, x1, y, fill=LOW_LINE, dash=(3, 3), tags=("plot",))
+            else:
+                self.create_line(x0, y, x1, y, fill=grid, tags=("plot",))
             self.create_text(x0 - px(6), y, text=f"{level}%", anchor="e", font=ui.font("label"), fill=theme.MUTED,
                              tags=("plot",))
         self.create_line(x0, h, x1, h, fill=theme.TRACK, tags=("plot",))
@@ -215,11 +238,29 @@ class LevelChart(tk.Canvas):
                              tags=("plot",))
         if not runs or (runs[0][0][0] - x0) > (x1 - x0) * 0.3:   # mostly empty: say why
             right = runs[0][0][0] if runs else self._x(now)
-            self.create_text((x0 + right) / 2, (self._top + h) / 2, text="No data yet" if not runs else
-                             "No data before this", font=ui.font("label"), fill=theme.MUTED, tags=("plot",))
+            self._note((x0 + right) / 2, (self._top + h) / 2, "No data yet" if not runs else "No data before this")
         self.tag_raise("forecast_label")
 
     # ---- the line, the area under it ----------------------------------------------------
+
+    def _hatch(self, xa: float, top: float, xb: float, bottom: float) -> None:
+        """Thin diagonal lines over a time with no data, so it doesn't read as an empty battery."""
+        step, span = self.ui.px(8), bottom - top
+        k = xa - span
+        while k < xb:
+            sx, sy = (xa, bottom - (xa - k)) if k < xa else (k, bottom)
+            ex, ey = (xb, bottom - (xb - k)) if k + span > xb else (k + span, top)
+            if ex > sx:
+                self.create_line(sx, sy, ex, ey, fill=HATCH, tags=("plot",))
+            k += step
+
+    def _note(self, x: float, y: float, text: str) -> None:
+        """A muted note over the chart, on a patch of the card's color (clear of the hatching)."""
+        px, ui = self.ui.px, self.ui
+        w, h = ui.measure(text, "label"), ui.linespace("label")
+        self.create_rectangle(x - w / 2 - px(8), y - h / 2 - px(3), x + w / 2 + px(8), y + h / 2 + px(3), width=0,
+                              fill=theme.SURFACE, tags=("plot",))
+        self.create_text(x, y, text=text, font=ui.font("label"), fill=theme.MUTED, tags=("plot",))
 
     @staticmethod
     def _runs(cols, x0: float, y_of) -> List[List[Tuple[float, float, Optional[float], Optional[float], bool]]]:
@@ -237,19 +278,27 @@ class LevelChart(tk.Canvas):
         return [r for r in runs if r]
 
     def _draw_area(self, runs, base: float, y20: float, y_of, band: bool) -> None:
-        """The area under the line (a shade darker under 20 %, over the red band) and, when a
+        """The area under the line, green, red where the level was under 20 %, and, when a
         column is hours, how far the level went up and down in it."""
-        low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.07))
         area = rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.12))
-        area_low = rgb_to_hex(mix(low, theme.SUCCESS, 0.12))
+        area_low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.18))
         swing = rgb_to_hex(mix(theme.SURFACE, theme.SUCCESS, 0.2))
         for run in runs:
             xa, xb = run[0][0], run[-1][0]
-            top = [(x, min(y + 1, y20)) for x, y, *_ in run]
-            if any(y < y20 for x, y in top):
-                self.create_polygon([(xa, y20)] + top + [(xb, y20)], fill=area, outline="", tags=("plot",))
-            self.create_polygon([(xa, base)] + [(x, max(y + 1, y20)) for x, y, *_ in run] + [(xb, base)],
-                                fill=area_low, outline="", tags=("plot",))
+            self.create_polygon([(xa, base)] + [(x, y + 1) for x, y, *_ in run] + [(xb, base)],
+                                fill=area, outline="", tags=("plot",))
+            low: list = []
+            for p in run + [None]:                          # stretches under 20 %, in red
+                if p is not None and p[1] > y20:
+                    low.append(p)
+                    continue
+                if low:
+                    pts = [(x, y + 1) for x, y, *_ in low]
+                    if len(pts) == 1:
+                        pts = [(pts[0][0] - 0.5, pts[0][1]), (pts[0][0] + 0.5, pts[0][1])]
+                    self.create_polygon([(pts[0][0], base)] + pts + [(pts[-1][0], base)], fill=area_low,
+                                        outline="", tags=("plot",))
+                    low = []
             if band:
                 hi_pts = [(x, y_of(hi)) for x, _y, _lo, hi, _p in run if hi is not None]
                 lo_pts = [(x, y_of(lo)) for x, _y, lo, _hi, _p in run if lo is not None]
@@ -288,7 +337,6 @@ class LevelChart(tk.Canvas):
         gap, strip = self._row_gap, ui.linespace("tiny")
         row_h = (total - gap * (FOLD_ROWS - 1)) / FOLD_ROWS
         first = _month_start(now, 1 - FOLD_ROWS * FOLD_MONTHS)
-        low = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.07))
         grid = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.07))
         layer = StrokeLayer(self._cw, int(total) + 1)
         width = max(1.5, 2 * ui.scale)
@@ -312,7 +360,12 @@ class LevelChart(tk.Canvas):
             cols = curve(start, min(end, now), n) if n else []
             self._rows.append((start, end, top, base, cols, x_of, y_of, names))
             y20 = y_of(theme.LOW_BATTERY_PCT)
-            self.create_rectangle(x0, y20, x1, base, width=0, fill=low, tags=("plot",))
+            self.create_line(x0, y20, x1, y20, fill=LOW_LINE, dash=(3, 3), tags=("plot",))
+            if self.first_data is None:                     # no data yet: hatched up to where it starts
+                k = next((k for k, c in enumerate(cols) if c[1] is not None), None)
+                right = x0 + k if k is not None else x_of(min(end, now))
+                if right > x0 + px(4):
+                    self._hatch(x0, top, right, base)
             months = []
             m = start
             while m < end:
@@ -351,14 +404,13 @@ class LevelChart(tk.Canvas):
                 "%d %b", time.localtime(self.first_data)).lstrip("0")
             rows = FOLD_ROWS if self.first_data is None else empty_rows
             _s, _e, top, base, *_rest = self._rows[(rows - 1) // 2]      # in the middle one of them
-            self.create_text((x0 + x1) / 2, (top + base) / 2, text=text, font=ui.font("label"), fill=theme.MUTED,
-                             tags=("plot",))
+            self._note((x0 + x1) / 2, (top + base) / 2, text)
         self._img = tk.PhotoImage(data=layer.png_base64(veil=theme.SURFACE))
         self.create_image(0, 0, anchor="nw", image=self._img, tags=("plot",))
 
     def _draw_row_forecast(self, layer: StrokeLayer, forecast: Tuple[str, float, int], now: float, end: float,
                            x_of, y_of, width: float) -> None:
-        """Dashed to empty (or full) in the rest of this month, with a dot if it gets there."""
+        """Fading out towards empty (or full) in the rest of this month."""
         px = self.ui.px
         kind, seconds, level = forecast
         target = 100 if kind == "to_full" else 0
@@ -369,9 +421,7 @@ class LevelChart(tk.Canvas):
         else:
             xe, ye = x_of(end), y_of(level + (target - level) * (end - now) / seconds)
         color = theme.INFO if kind == "to_full" else theme.battery_color(level)
-        layer.polyline([(x_of(now), y_of(level)), (xe, ye)], color, width, dash=(px(5), px(3)))
-        if reached:
-            layer.dot(xe, ye, px(3), theme.INFO if kind == "to_full" else theme.DANGER)
+        _fade_line(layer, (x_of(now), y_of(level)), (xe, ye), color, width)
         self.forecast = (kind, reached, future_label(t_end, now))
 
     def row_at(self, y: float) -> Optional[int]:
@@ -394,10 +444,14 @@ class LevelChart(tk.Canvas):
 
     def _draw_forecast(self, layer: StrokeLayer, forecast: Tuple[str, float, int], now: float, end: float,
                        width: float) -> None:
-        px, ui = self.ui.px, self.ui
+        """The line goes on in the battery's color and fades out towards the day it should be
+        empty (or full), marked by a thin dotted line and named on a tag ("Empty Sun 13"); a day
+        past the chart's end is named at its edge ("Empty Sun 13 →")."""
+        px = self.ui.px
         kind, seconds, level = forecast
-        target = 100 if kind == "to_full" else 0
-        color = theme.INFO if kind == "to_full" else theme.battery_color(level)
+        full = kind == "to_full"
+        target = 100 if full else 0
+        color = theme.INFO if full else theme.battery_color(level)
         t_end = now + seconds
         reached = t_end <= end
         if not reached:                                     # off the chart: where the line leaves it
@@ -406,23 +460,35 @@ class LevelChart(tk.Canvas):
         else:
             xe, ye = self._x(t_end), self._y(target)
         xn, yn = self._x(now), self._y(level)
-        layer.polyline([(xn, yn), (xe, ye)], color, width, dash=(px(6), px(4)))
-        label = future_label(t_end, now)
+        _fade_line(layer, (xn, yn), (xe, ye), color, width)
+        label = ("Full " if full else "Empty ") + future_label(t_end, now) + ("" if reached else " →")
+        tint = rgb_to_hex(mix(theme.SURFACE, color, 0.22))
         if reached:
-            layer.dot(xe, ye, px(3.5), theme.INFO if kind == "to_full" else theme.DANGER)
-        else:
-            label = ("Full " if kind == "to_full" else "Empty ") + label + " →"
-        # The day next to the end, clear of the line: above it on the way down, under it on the way up
-        w = ui.measure(label, "label")
-        xr = min(self._x1, xe + px(3))
-        y_line = yn + (ye - yn) * max(0.0, (xr - w - xn)) / max(1.0, xe - xn)
-        if kind == "to_full":
-            y_text, anchor = min(self._plot_h - px(6), max(y_line, ye) + px(4)), "ne"
-        else:
-            y_text, anchor = max(px(14), min(y_line, ye) - px(3)), "se"
-        self.create_text(xr, y_text, text=label, anchor=anchor, font=ui.font("label"), fill=theme.TEXT,
-                         tags=("plot", "forecast_label"))
+            self.create_line(xe, self._top, xe, self._plot_h, fill=rgb_to_hex(mix(theme.SURFACE, color, 0.45)),
+                             dash=(2, 3), tags=("plot",))
+        # The tag: at the top on the way down, at the bottom on the way up (clear of the line),
+        # under the "Now" label when they would meet
+        y = self._plot_h - px(2) if full else self._top + px(2)
+        if not full:
+            ui = self.ui
+            w = ui.measure(label, "label") + px(14)
+            x0 = min(max((xe if reached else self._x1) - w / 2, self._x0), self._x1 - w)
+            if x0 < xn + ui.measure("Now", "label") + px(10) and x0 + w > xn:
+                y = max(y, ui.linespace("label") + px(3))
+        self._tag(xe if reached else self._x1, y, label, tint, below=not full)
         self.forecast = (kind, reached, label)
+
+    def _tag(self, x: float, y: float, text: str, fill: str, below: bool = True) -> None:
+        """A rounded tag centered on x (kept inside the chart), its top at y (`below`) or its bottom."""
+        ui, px = self.ui, self.ui.px
+        w = int(ui.measure(text, "label") + px(14))
+        h = int(ui.linespace("label") + px(6))
+        x0 = min(max(x - w / 2, self._x0), self._x1 - w)
+        y0 = y if below else y - h
+        self._tag_img = ui.rrect(w, h, h / 2, fill, theme.SURFACE)
+        self.create_image(x0, y0, anchor="nw", image=self._tag_img, tags=("plot", "forecast_label"))
+        self.create_text(x0 + w / 2, y0 + h / 2, text=text, font=ui.font("label"), fill=theme.TEXT,
+                         tags=("plot", "forecast_label"))
 
     # ---- the calendar under the chart --------------------------------------------------
 
@@ -462,9 +528,9 @@ class LevelChart(tk.Canvas):
                 fg = theme.TEXT if index == 0 else (future_fg if index > 0 else theme.MUTED)
                 self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
                 self.axis_texts.append(text)
-            if lt.tm_mday == 1 and xa > x0 + px(2) and xa < x1:   # a new month
-                self.create_line(xa, h, xa, h + px(31), fill=tick, tags=("plot",))
-                self.create_text(xa + px(3), row2, text=time.strftime("%b", lt), anchor="w", font=font,
+            if lt.tm_mday == 1 and xa > x0 + px(2) and xa < x1:   # a new month, in the month row only
+                self.create_line(xa, row2 - px(7), xa, row2 + px(7), fill=tick, tags=("plot",))
+                self.create_text(xa + px(4), row2, text=time.strftime("%b", lt), anchor="w", font=font,
                                  fill=theme.MUTED, tags=("plot",))
                 self.axis_rows.append(time.strftime("%b", lt))
                 if first_month_x is None:

@@ -311,7 +311,9 @@ class BatteryHistory:
                 return False
             if j >= last:
                 return entries[last][2] in (CHARGING, FULL)
-            return entries[j + 1][2] in (CHARGING, FULL) or entries[j + 1][1] > entries[j][1]
+            # Plugged in from a reading on the cable, or when the level went up; not the time before
+            # the first reading on the cable (a night on battery before a charge stays on battery)
+            return entries[j][2] in (CHARGING, FULL) or entries[j + 1][1] > entries[j][1]
 
         width = (end - start) / n
         j = bisect.bisect_right(entries, start, key=lambda e: e[0]) - 1     # the last reading at or before start

@@ -306,6 +306,15 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual(cols[-1][1:4], (100, 100, 100))            # full since, still plugged in
         self.assertTrue(cols[-1][4])
 
+    def test_level_curve_night_before_a_charge_is_on_battery(self):
+        self.hist.record(20, D, T0)                     # 20 % at night, then nothing for 12 h
+        self.hist.record(20, C, T0 + 12 * H)            # the next reading: already on the cable
+        self.hist.record(30, C, T0 + 12 * H + 600)
+        cols = self.hist.level_curve(T0, T0 + 12 * H, 12)            # an hour a column
+        self.assertFalse(any(c[4] for c in cols))                   # the night: on battery
+        cols = self.hist.level_curve(T0 + 12 * H, T0 + 12 * H + 600, 2)
+        self.assertTrue(all(c[4] for c in cols))                    # from the reading on the cable: charging
+
     def test_drain_per_day_and_last_full(self):
         self.assertIsNone(self.hist.drain_per_day(T0))
         self.assertIsNone(self.hist.last_full())
