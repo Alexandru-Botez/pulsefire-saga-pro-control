@@ -471,8 +471,11 @@ class WindowPagesTests(unittest.TestCase):
         page.range_seg._select(0)
         self.assertEqual(page.chart.forecast, ("left", False, f"Empty {day} →"))
         page.range_seg._select(2)
-        self.assertEqual(page.chart.forecast, ("left", True, f"Empty {day}"))   # on a tag, the line fading out
-        self.assertEqual(len(page.chart.find_withtag("forecast_label")), 2)
+        self.assertEqual(page.chart.forecast, ("left", True, f"Empty {day}"))   # the line fading out
+        labels = page.chart.find_withtag("forecast_label")              # the day, in the calendar
+        self.assertEqual([page.chart.itemcget(i, "text") for i in labels], [day])
+        self.assertGreater(page.chart.coords(labels[0])[1], page.chart._plot_h)
+        self.assertEqual(page.left_tile.texts[2], f"Empty {day}")       # and under the time left
         self.assertFalse(page.chart._zoomed)
         page.range_seg._select(3)                                    # 90 days: the forecast zoomed in
         self.assertEqual(page.chart_title.cget("text"), "Level · last 90 days")
@@ -528,6 +531,27 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page._info_tip(), "")                       # no hint over the value
         page._show_spark_point(None)
         self.assertEqual(page.info.itemcget("caption", "text"), page.health_texts["caption"])
+
+    def test_battery_line_a_short_charge_is_blue_all_the_way_up(self):
+        from saga_pro.ui import theme
+        from saga_pro.ui.battery_page import LevelChart
+
+        class Layer:
+            def __init__(self):
+                self.lines = []
+
+            def polyline(self, pts, color, width):
+                self.lines.append((color, pts))
+
+        # 6 % on battery, a charge in two columns (45 %, 100 %), then on battery again
+        run = [(0, 94, 6, 6, False), (1, 94, 6, 6, False), (2, 55, 6, 60, True),
+               (3, 0, 60, 100, True), (4, 0, 100, 100, False), (5, 3, 97, 100, False)]
+        layer = Layer()
+        LevelChart._stroke(layer, [run], 2)
+        self.assertEqual([c for c, _ in layer.lines], [theme.SUCCESS, theme.INFO, theme.SUCCESS])
+        self.assertEqual(layer.lines[0][1], [(0, 94), (1, 94)])              # the flat 6 %
+        self.assertEqual(layer.lines[1][1], [(1, 94), (2, 55), (3, 0)])      # the whole rise
+        self.assertEqual(layer.lines[2][1], [(3, 0), (4, 0), (5, 3)])        # flat at the top, then down
 
     def test_battery_page_catches_up_when_the_window_comes_back(self):
         from saga_pro.device.protocol import BatteryInfo

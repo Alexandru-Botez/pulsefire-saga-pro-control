@@ -145,6 +145,7 @@ class LevelChart(tk.Canvas):
         self.first_data: Optional[float] = None              # time of the first one (tests)
         self.forecast: Optional[Tuple[str, bool, str]] = None   # (kind, gets there, label) (tests)
         self.axis_texts: List[str] = []                      # day numbers or months (tests)
+        self._day_items: List[Tuple[int, float, float]] = []   # day numbers: item, left, right
         self.axis_rows: List[str] = []                       # months or years, second row (tests)
         self.hover_text = ""                                 # (tests)
         # The year, folded: a row per 3 months under a strip with their names,
@@ -307,18 +308,28 @@ class LevelChart(tk.Canvas):
 
     @staticmethod
     def _stroke(layer: StrokeLayer, runs, width: float) -> None:
-        """The line, smooth: green on battery, blue while plugged in."""
+        """The line, smooth: green on battery, blue while plugged in. A stretch from a point on
+        battery to one plugged in (or back) is blue if it goes up: the level rises only on the
+        cable, so a charge shorter than a few columns is blue all the way up."""
+        def color(a, b) -> str:
+            if a[4] == b[4]:
+                plugged = a[4]
+            else:
+                plugged = b[1] < a[1]                       # y grows downwards: going up
+            return theme.INFO if plugged else theme.SUCCESS
+
         for run in runs:
-            seg = [run[0]]
-            for p in run[1:]:
-                if p[4] != seg[-1][4]:                      # plugged in or not: another color from here
-                    seg.append(p)
-                    layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[1][4] else theme.SUCCESS, width)
-                    seg = [seg[-1]]
-                else:
-                    seg.append(p)
-            if len(seg) > 1 or len(run) == 1:
-                layer.polyline([(x, y) for x, y, *_ in seg], theme.INFO if seg[-1][4] else theme.SUCCESS, width)
+            if len(run) == 1:
+                layer.polyline([(run[0][0], run[0][1])], theme.INFO if run[0][4] else theme.SUCCESS, width)
+                continue
+            seg, now = [run[0]], color(run[0], run[1])
+            for a, b in zip(run, run[1:]):
+                c = color(a, b)
+                if c != now:                                # another color from here
+                    layer.polyline([(x, y) for x, y, *_ in seg], now, width)
+                    seg, now = [a], c
+                seg.append(b)
+            layer.polyline([(x, y) for x, y, *_ in seg], now, width)
 
     # ---- the year, folded ---------------------------------------------------------------
 
@@ -445,9 +456,8 @@ class LevelChart(tk.Canvas):
     def _draw_forecast(self, layer: StrokeLayer, forecast: Tuple[str, float, int], now: float, end: float,
                        width: float) -> None:
         """The line goes on in the battery's color and fades out towards the day it should be
-        empty (or full), marked by a thin dotted line and named on a tag ("Empty Sun 13"); a day
-        past the chart's end is named at its edge ("Empty Sun 13 →")."""
-        px = self.ui.px
+        empty (or full), marked by a thin dotted line, the day named in the calendar under it
+        ("Sun 13"); a day past the chart's end is named at its right edge ("Sun 13 →")."""
         kind, seconds, level = forecast
         full = kind == "to_full"
         target = 100 if full else 0
@@ -461,34 +471,29 @@ class LevelChart(tk.Canvas):
             xe, ye = self._x(t_end), self._y(target)
         xn, yn = self._x(now), self._y(level)
         _fade_line(layer, (xn, yn), (xe, ye), color, width)
-        label = ("Full " if full else "Empty ") + future_label(t_end, now) + ("" if reached else " →")
-        tint = rgb_to_hex(mix(theme.SURFACE, color, 0.22))
+        day = future_label(t_end, now) + ("" if reached else " →")
         if reached:
             self.create_line(xe, self._top, xe, self._plot_h, fill=rgb_to_hex(mix(theme.SURFACE, color, 0.45)),
                              dash=(2, 3), tags=("plot",))
-        # The tag: at the top on the way down, at the bottom on the way up (clear of the line),
-        # under the "Now" label when they would meet
-        y = self._plot_h - px(2) if full else self._top + px(2)
-        if not full:
-            ui = self.ui
-            w = ui.measure(label, "label") + px(14)
-            x0 = min(max((xe if reached else self._x1) - w / 2, self._x0), self._x1 - w)
-            if x0 < xn + ui.measure("Now", "label") + px(10) and x0 + w > xn:
-                y = max(y, ui.linespace("label") + px(3))
-        self._tag(xe if reached else self._x1, y, label, tint, below=not full)
-        self.forecast = (kind, reached, label)
+        self._day_in_calendar(xe if reached else self._x1, day, color, centered=reached)
+        self.forecast = (kind, reached, ("Full " if full else "Empty ") + day)
 
-    def _tag(self, x: float, y: float, text: str, fill: str, below: bool = True) -> None:
-        """A rounded tag centered on x (kept inside the chart), its top at y (`below`) or its bottom."""
+    def _day_in_calendar(self, x: float, text: str, color: str, centered: bool) -> None:
+        """The forecast's day in the row of day numbers, in the forecast's color, under the dotted
+        line (or at the chart's right edge when the day is past it); the day numbers it would
+        cover make room."""
         ui, px = self.ui, self.ui.px
-        w = int(ui.measure(text, "label") + px(14))
-        h = int(ui.linespace("label") + px(6))
-        x0 = min(max(x - w / 2, self._x0), self._x1 - w)
-        y0 = y if below else y - h
-        self._tag_img = ui.rrect(w, h, h / 2, fill, theme.SURFACE)
-        self.create_image(x0, y0, anchor="nw", image=self._tag_img, tags=("plot", "forecast_label"))
-        self.create_text(x0 + w / 2, y0 + h / 2, text=text, font=ui.font("label"), fill=theme.TEXT,
-                         tags=("plot", "forecast_label"))
+        w = ui.measure(text, "label")
+        left = min(max(x - w / 2, self._x0), self._x1 - w) if centered else self._x1 - w
+        gap = px(4)
+        for item, a, b in self._day_items:
+            if b > left - gap and a < left + w + gap:
+                there = self.itemcget(item, "text")
+                self.delete(item)
+                if there in self.axis_texts:
+                    self.axis_texts.remove(there)
+        self.create_text(left, self._plot_h + px(11), text=text, anchor="w", font=ui.font("label"),
+                         fill=color, tags=("plot", "forecast_label"))
 
     # ---- the calendar under the chart --------------------------------------------------
 
@@ -503,6 +508,7 @@ class LevelChart(tk.Canvas):
         tick = theme.DIM
         font = ui.font("label")
         self.axis_texts, self.axis_rows = [], []
+        self._day_items = []                # (item, left, right) of each day number
         xn = self._view[5]
         day_w = (xn - x0) * 86400 / (now - start)
         today = _midnight(now)
@@ -526,7 +532,9 @@ class LevelChart(tk.Canvas):
             if index % step == 0 and vb - va >= 0.6 * (xb - xa):
                 text = f"{time.strftime('%a', lt)} {lt.tm_mday}" if weekday else str(lt.tm_mday)
                 fg = theme.TEXT if index == 0 else (future_fg if index > 0 else theme.MUTED)
-                self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
+                item = self.create_text((va + vb) / 2, row1, text=text, font=font, fill=fg, tags=("plot",))
+                w = ui.measure(text, "label")
+                self._day_items.append((item, (va + vb - w) / 2, (va + vb + w) / 2))
                 self.axis_texts.append(text)
             if lt.tm_mday == 1 and xa > x0 + px(2) and xa < x1:   # a new month, in the month row only
                 self.create_line(xa, row2 - px(7), xa, row2 + px(7), fill=tick, tags=("plot",))
@@ -890,12 +898,21 @@ class BatteryPage:
         if est.kind == "full":
             self.left_tile.set("Full", "Unplug any time", theme.SUCCESS, label="Time left")
         elif est.kind == "to_full":
-            self.left_tile.set(est.short(), "At this charge speed" if est.seconds is not None else "Measuring...",
+            self.left_tile.set(est.short(), self._when(est) or ("At this charge speed" if est.seconds is not None
+                                                                else "Measuring..."),
                                theme.INFO if est.seconds is not None else theme.MUTED, label="Full in")
         else:
-            sub = {"use": "At your pace", "rated": "Rated · continuous use"}.get(est.source, "")
+            sub = self._when(est) or {"use": "At your pace", "rated": "Rated · continuous use"}.get(est.source, "")
             self.left_tile.set(est.short(), sub, theme.TEXT if est.seconds is not None else theme.MUTED,
                                label="Time left")
+
+    @staticmethod
+    def _when(est: Estimate) -> str:
+        """'Empty Sun 13' / 'Full 18:40': the day the chart's forecast reaches, at your pace."""
+        if est.seconds is None or est.source != "use" or est.kind not in ("left", "to_full"):
+            return ""
+        now = time.time()
+        return ("Full " if est.kind == "to_full" else "Empty ") + future_label(now + est.seconds, now)
 
     # ---- average drain: a row for each lights setting, under the value -----------------
 

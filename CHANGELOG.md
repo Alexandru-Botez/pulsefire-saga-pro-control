@@ -7,6 +7,12 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ## [Unreleased]
 
+### Changed
+- **Battery forecast**: the day the battery should be empty (or full) is in the calendar under the chart, in the forecast's color, and under the time left ("Empty Sun 13"), instead of on a tag over the chart.
+
+### Fixed
+- **Battery chart**: a charge of a few hours is blue all the way up (the first part of the rise was green on the 30-day and longer views).
+
 ## [2.2] - 2026-12-10
 
 ### Changed
