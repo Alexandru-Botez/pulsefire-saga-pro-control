@@ -90,7 +90,7 @@ def months_label(start: float, end: float) -> str:
 
 
 LOW_LINE = rgb_to_hex(mix(theme.SURFACE, theme.DANGER, 0.55))     # the 20 % line
-HATCH = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.05))           # time with no data
+HATCH = rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.09))           # time with no data
 
 
 FADE_STEPS = 24
