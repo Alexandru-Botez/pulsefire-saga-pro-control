@@ -7,18 +7,20 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ## [Unreleased]
 
+## [2.2] - 2026-12-10
+
 ### Changed
-- The pages in the sidebar no longer show a hint when pointed at (their shortcuts, Ctrl+1 to Ctrl+4, are in the README).
 - **Battery chart**:
-  - Under 20 % is a red dashed line instead of a red band, and the area under the line turns red only where the level was under 20 %.
-  - The time before the history starts is lightly hatched, so it doesn't read as an empty battery.
-  - **New forecast**: the line goes on in the battery's color and fades out, a thin dotted line marks the day it should be empty (or full), and a tag names it ("Empty Sun 13"). No more dashed line and red dot.
+  - **New forecast**: the line fades out towards the day the battery should be empty (or full), marked by a dotted line and named on a tag ("Empty Sun 13").
+  - Under 20 % is a red dashed line instead of a red band; the area turns red only where the level was under 20 %.
+  - The time before the history starts is hatched, so it doesn't look like an empty battery.
+- The sidebar's pages no longer show a hint when pointed at.
 
 ### Fixed
 - **Battery chart**:
-  - The line between two months under the chart no longer runs into the day numbers (it touched the 30 or the 1).
-  - The hours on battery before a charge were drawn blue, as if charging, up to the first reading on the cable.
-- **Battery and Settings pages**: back from minimized, they show what changed meanwhile at once (the Battery page could show 35 % while the sidebar said 34 %, for up to 30 seconds).
+  - The line between two months no longer touches the day numbers.
+  - The hours on battery before a charge no longer show as charging.
+- **Battery and Settings pages** update at once when the window is restored from minimized (they could lag up to 30 seconds behind the sidebar).
 
 ## [2.1] - 2026-12-09
 
@@ -160,7 +162,8 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.1...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.2...HEAD
+[2.2]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.1...v2.2
 [2.1]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.0...v2.1
 [2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.5...v2.0
 [1.5]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.4...v1.5
