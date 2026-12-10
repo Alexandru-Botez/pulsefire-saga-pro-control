@@ -18,6 +18,7 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **Battery chart**:
   - The line between two months under the chart no longer runs into the day numbers (it touched the 30 or the 1).
   - The hours on battery before a charge were drawn blue, as if charging, up to the first reading on the cable.
+- **Battery and Settings pages**: back from minimized, they show what changed meanwhile at once (the Battery page could show 35 % while the sidebar said 34 %, for up to 30 seconds).
 
 ## [2.1] - 2026-12-09
 

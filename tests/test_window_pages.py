@@ -529,6 +529,26 @@ class WindowPagesTests(unittest.TestCase):
         page._show_spark_point(None)
         self.assertEqual(page.info.itemcget("caption", "text"), page.health_texts["caption"])
 
+    def test_battery_page_catches_up_when_the_window_comes_back(self):
+        from saga_pro.device.protocol import BatteryInfo
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        app.select_page(A.PAGE_BATTERY)
+        pump(app.root, 0.2)
+        page = app.battery_page
+        level = lambda: page.now_tile.itemcget(page.now_tile._value, "text")
+        app.root.iconify()                                           # minimized...
+        pump(app.root, 0.2)
+        with app.state_lock:                                         # ...while the level drops
+            app.battery = BatteryInfo(level=34, charge=ChargeStatus.NOT_CHARGING, temperature_c=20, voltage_mv=3780)
+        app._sync_ui_from_state(silent=True)
+        self.assertEqual(app.sidebar.batt_tile.value, "34%")
+        self.assertNotEqual(level(), "34%")                          # the page, not seen, waits
+        app.root.deiconify()                                         # back from the taskbar
+        pump(app.root, 0.3, until=lambda: level() == "34%")
+        self.assertEqual(level(), "34%")
+        app.hide_window()
+
     def test_battery_page_goes_through_all_the_charges(self):
         from saga_pro.battery_estimate import Charge
         app = self.start(FakeMouse())

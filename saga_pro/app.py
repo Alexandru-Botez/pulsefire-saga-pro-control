@@ -963,6 +963,8 @@ class SagaProApp:
             self.lighting_page.hide()
         if self._window_visible():
             self.ambient.wake()
+            if e.type == tk.EventType.Map and self.page_var.get() in (PAGE_BATTERY, PAGE_SETTINGS):
+                self._refresh_extras()      # back from minimized: what changed meanwhile, at once
         else:
             self.ambient.sleep()
         self._update_stream()
