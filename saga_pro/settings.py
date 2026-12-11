@@ -22,6 +22,9 @@ DEFAULTS: Dict[str, Any] = {
     "full_charge_alert": True,
     "dpi_overlay": True,              # on-screen indicator when the DPI stage changes
     "click_filter": False,            # drop the extra clicks of a bouncing switch (click_filter.py)
+    "clicks_blocked": 0,              # ...how many it dropped in all, across restarts
+    "clicks_blocked_since": 0,        # when it started counting (Unix time; 0: not yet)
+    "clicks_blocked_last": 0,         # the last one it dropped (Unix time; 0: none yet)
 }
 
 
@@ -30,6 +33,8 @@ def _valid(key: str, value: Any) -> bool:
         return isinstance(value, int) and not isinstance(value, bool) and value in LOW_ALERT_CHOICES
     if key in ("full_charge_alert", "dpi_overlay", "click_filter"):
         return isinstance(value, bool)
+    if key in ("clicks_blocked", "clicks_blocked_since", "clicks_blocked_last"):
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 0
     return False
 
 

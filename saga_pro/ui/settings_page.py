@@ -165,7 +165,7 @@ class SettingsPage:
     def refresh(self) -> None:
         app = self.app
         if app.settings.get("click_filter"):
-            self.filter_count.configure(text=f"Double clicks blocked since the app started: {app._clicks_blocked}")
+            self.filter_count.configure(text=app.clicks_blocked_text())
             if not self.filter_count.winfo_manager():
                 self.filter_count.pack(anchor="w", pady=(self.ui.px(3), 0))
         elif self.filter_count.winfo_manager():

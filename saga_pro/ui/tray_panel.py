@@ -436,7 +436,7 @@ class TrayPanel:
             for chip in self.stages:
                 chip.set(0, theme.MUTED, False, False)
 
-        n = app._clicks_blocked
+        n = app.settings.get("clicks_blocked")
         self.filter_hint.configure(text=(f"On · {n} blocked" if n else "On") if app.settings.get("click_filter")
                                    else "Off")
         cfg = app.light_cfg

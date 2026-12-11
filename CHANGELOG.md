@@ -8,6 +8,7 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 ## [Unreleased]
 
 ### Changed
+- **Double-click filter**: the count of blocked clicks is kept across restarts, with when it started counting and the last one ("Double clicks blocked since 11 Dec: 4 · last today 14:32"), and each blocked click is written in the diagnostics log. It started from 0 at every start before, and was saved only when the app was closed normally.
 - **Battery forecast**: the day the battery should be empty (or full) is in the calendar under the chart, in the forecast's color, and under the time left ("Empty Sun 13"), instead of on a tag over the chart.
 - **README banner**: replaced with a high-contrast Bento layout highlighting the mouse, memory footprint, DPI scale, polling rate, lighting, and battery telemetry.
 

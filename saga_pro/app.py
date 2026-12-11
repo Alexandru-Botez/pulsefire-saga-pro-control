@@ -1253,8 +1253,22 @@ class SagaProApp:
                f"{REPRESS_MS:.0f} ms after the first, faster than any finger, is dropped. "
                f"Works for every mouse on this PC.")
         if self.settings.get("click_filter"):
-            tip += f"\n\nDouble clicks blocked since the app started: {self._clicks_blocked}."
+            tip += f"\n\n{self.clicks_blocked_text()}."
         return tip
+
+    def clicks_blocked_text(self) -> str:
+        """'Double clicks blocked since 11 Dec: 4 · last today 14:32', kept across restarts."""
+        s = self.settings
+        since = s.get("clicks_blocked_since") or time.time()
+        text = f"Double clicks blocked since {time.strftime('%d %b', time.localtime(since)).lstrip('0')}: " \
+               f"{s.get('clicks_blocked')}"
+        last = s.get("clicks_blocked_last")
+        if last:
+            lt, today = time.localtime(last), time.localtime()
+            day = ("today" if (lt.tm_year, lt.tm_yday) == (today.tm_year, today.tm_yday)
+                   else f"{time.strftime('%a', lt)} {lt.tm_mday} {time.strftime('%b', lt)}")
+            text += f" · last {day} {time.strftime('%H:%M', lt)}"
+        return text
 
     def _on_click_filter_switch(self) -> None:
         if bool(self.click_filter_var.get()) != self.settings.get("click_filter"):
@@ -1276,6 +1290,8 @@ class SagaProApp:
 
     def _start_click_filter(self) -> None:
         self._filter_proc_blocked = 0
+        if not self.settings.get("clicks_blocked_since"):          # counting starts now
+            self.settings.set("clicks_blocked_since", int(time.time()))
         try:
             self.click_filter.start()
         except Exception as exc:
@@ -1286,8 +1302,15 @@ class SagaProApp:
         diagnostics.log("Double-click filter on")
 
     def _click_filter_blocked(self, total: int) -> None:
-        self._clicks_blocked += max(0, total - self._filter_proc_blocked)
+        new = max(0, total - self._filter_proc_blocked)
         self._filter_proc_blocked = total
+        if new:
+            self._clicks_blocked += new
+            s = self.settings
+            s.set("clicks_blocked", s.get("clicks_blocked") + new)    # saved at once: kept if the app is killed
+            s.set("clicks_blocked_last", int(time.time()))
+            diagnostics.log(f"Double-click filter: {new} blocked ({self._clicks_blocked} since the start, "
+                            f"{s.get('clicks_blocked')} in all)")
         self._refresh_extras()
 
     def _click_filter_exited(self, code: Optional[int], err: str) -> None:

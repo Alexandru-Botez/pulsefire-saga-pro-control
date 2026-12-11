@@ -797,14 +797,44 @@ class AppTests(unittest.TestCase):
         flt.on_blocked(2)
         flt.on_blocked(5)
         pump(app.root, 0.1)
-        self.assertIn("blocked since the app started: 5.", app._click_filter_tip())
+        today = time.strftime("%d %b").lstrip("0")
+        self.assertIn(f"blocked since {today}: 5 · last today ", app._click_filter_tip())
         path = os.path.join(os.environ["APPDATA"], "PulsefireSagaProControl", "settings.json")
         with open(path, encoding="utf-8") as f:
-            self.assertTrue(json.load(f)["click_filter"])
+            saved = json.load(f)
+        self.assertTrue(saved["click_filter"])
+        self.assertEqual(saved["clicks_blocked"], 5)                  # saved at once, kept if the app is killed
+        self.assertGreater(saved["clicks_blocked_since"], 0)
+        self.assertGreaterEqual(saved["clicks_blocked_last"], saved["clicks_blocked_since"])
         app.toggle_click_filter()                                     # tray menu
         self.assertEqual(flt.stops, 1)
         self.assertFalse(app.click_filter_var.get())
         self.assertNotIn("blocked since", app._click_filter_tip())
+
+    def test_double_click_filter_count_is_kept_across_restarts(self):
+        from saga_pro import settings as app_settings
+        made = self.fake_click_filter()
+        app = self.start(FakeMouse())
+        app.toggle_click_filter()
+        made[0].on_blocked(2)
+        pump(app.root, 0.1)
+        saved = app_settings.Settings(app.settings.path)             # what the next start reads
+        self.assertEqual(saved.get("clicks_blocked"), 2)
+        since = saved.get("clicks_blocked_since")
+        app.quit_app()
+        # The next start (the file as it was left): on again, the total and its start date kept
+        with mock.patch.dict(app_settings.DEFAULTS, {"click_filter": True, "clicks_blocked": 2,
+                                                     "clicks_blocked_since": since}):
+            app = self.start(FakeMouse())
+            flt = made[-1]
+            self.assertEqual(flt.starts, 1)
+            self.assertNotIn("last", app.clicks_blocked_text())     # none dropped yet: no time to show
+            flt.on_blocked(1)                                        # the new process counts from 0
+            pump(app.root, 0.1)
+            self.assertEqual(app._clicks_blocked, 1)
+            self.assertEqual(app.settings.get("clicks_blocked"), 3)
+            self.assertEqual(app.settings.get("clicks_blocked_since"), since)
+            self.assertIn(": 3 · last today", app.clicks_blocked_text())
 
     def test_double_click_filter_on_at_start_and_started_again(self):
         made = self.fake_click_filter()
