@@ -13,10 +13,11 @@ and polling rate at that moment; the last year, a few hundred KB at most), and e
   later): switch the lights off and the estimate follows within a percent or two, not two weeks
   later. Until there is enough data (3 % down over 2 hours) it uses HyperX's rating: up to 90 h
   at 1000 Hz, 30 h at 4000 Hz of continuous use.
-- Time to full: lithium batteries charge at a steady speed up to ~80 %, then slow down. The
-  app learns the time per percent for each 10 % band from your past charges and scales it to
-  the speed of the charge going on now (charger, USB port). Without past charges it uses the
-  current speed and a typical slowdown for the last 20 %.
+- Time to full: lithium batteries charge at a steady speed up to ~80 %, then slow down, a lot
+  near the top (99 to 100 % alone takes over an hour). The app learns the time per percent from
+  your past charges, for each 10 % band and for each percent from 90 up, and scales it to the
+  speed of the charge going on now (charger, USB port). Without past charges it uses the
+  current speed and the slowdown measured on this mouse.
 
 Nothing extra is asked of the mouse: it uses the battery readings the app makes anyway.
 """
@@ -33,7 +34,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from . import diagnostics
-from .device.protocol import ChargeStatus
+from .device.protocol import BatteryInfo, ChargeStatus
 from .lighting import config_dir
 
 FILE_NAME = "battery_history.json"
@@ -47,12 +48,18 @@ MIN_SPAN_S = 2 * 3600
 PROFILE_MIN_DROP_PCT = 10            # a lights setting's own drain, shown once it has this much...
 PROFILE_MIN_SPAN_S = 86400           # ...over a day at least (less is mostly chance: a night asleep)
 CONTINUOUS_S = 10 * 60               # readings closer than this: the app saw the change happen
-MAX_STEP_S = 30 * 60                 # one percent of charge never takes longer than this
-CURRENT_SAMPLES = 5                  # last steps of the charge going on now that set its speed
+MAX_STEP_S = 30 * 60                 # one percent of charge never takes longer than this...
+MAX_TOP_STEP_S = 3 * 3600            # ...but from 90 % up, where the last one alone takes 1 h 45
+CURRENT_SAMPLES = 10                 # last steps of the charge going on now that set its speed
+ODD_JUMP_PCT = 10                    # no battery gains or loses this much within CONTINUOUS_S
+ODD_VOLTAGE_MV = 2500                # under this the cell would be dead: not measured yet
+ODD_CONFIRM_S = 60                   # an odd reading is believed once it lasted this long
 
 RATED_HOURS = {1000: 90.0, 4000: 30.0}   # HyperX: battery life at 1000 Hz and in 4K mode
-# Typical lithium charge: time per percent in each 10 % band, relative to the steady part.
-CHARGE_SHAPE = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.6, 2.6]
+# Time per percent while charging, relative to the steady part, as measured on this mouse (6 to
+# 100 % in 5 h: 85 % after an hour and a half): for each 10 % band, then for each percent from 90.
+CHARGE_SHAPE = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5]
+TOP_SHAPE = [3.0, 4.0, 5.0, 5.0, 5.5, 7.0, 10.0, 14.0, 27.0, 90.0]
 
 DISCHARGING, CHARGING, FULL, OTHER = "d", "c", "f", "x"
 
@@ -166,6 +173,45 @@ class Charge:
     lasted: Optional[float]       # seconds on battery until the next charge (None: not charged since)
 
 
+class ReadingCheck:
+    """Tells a real battery reading from the one a mouse gives while it starts up: plugged in or
+    switched on a moment ago, it can answer "0 %, not charging" before it has measured anything.
+    Such a reading is believed only if it lasts."""
+
+    def __init__(self) -> None:
+        self._good: Optional[Tuple[float, int]] = None      # (time, level) of the last one believed
+        self._odd_since: Optional[float] = None
+
+    def believable(self, bat: BatteryInfo, now: Optional[float] = None) -> bool:
+        now = time.time() if now is None else now
+        odd = bat.level <= 0 or bat.voltage_mv < ODD_VOLTAGE_MV
+        if self._good is not None and now - self._good[0] <= CONTINUOUS_S:
+            odd = odd or abs(bat.level - self._good[1]) > ODD_JUMP_PCT
+        if odd:
+            if self._odd_since is None:
+                self._odd_since = now
+            if now - self._odd_since < ODD_CONFIRM_S:
+                return False
+        self._odd_since = None
+        self._good = (now, bat.level)
+        return True
+
+
+def _without_odd_readings(entries: List[list]) -> List[list]:
+    """The history without the readings ReadingCheck drops now, stored by versions before it: a
+    level far from the ones a few minutes before and after it, which agree with each other."""
+    out: List[list] = []
+    for i, e in enumerate(entries):
+        if out and i + 1 < len(entries):
+            a, b = out[-1], entries[i + 1]
+            if (e[0] - a[0] <= CONTINUOUS_S and b[0] - e[0] <= CONTINUOUS_S
+                    and abs(a[1] - b[1]) <= ODD_JUMP_PCT
+                    and min(abs(e[1] - a[1]), abs(e[1] - b[1])) > ODD_JUMP_PCT):
+                continue
+        out.append(e)
+    return out
+
+
 class BatteryHistory:
     """Readings over time and the estimates made from them. Thread safe: readings come from the
     refresh thread, estimates are asked for by the window."""
@@ -184,6 +230,7 @@ class BatteryHistory:
             entries = data.get("entries", []) if isinstance(data, dict) else []
             self._entries = [[float(e[0]), int(e[1]), str(e[2]), int(e[3])] + ([str(e[4])] if len(e) == 5 else [])
                              for e in entries if isinstance(e, list) and len(e) in (4, 5)]
+            self._entries = _without_odd_readings(self._entries)
         except (OSError, ValueError, TypeError, IndexError):
             self._entries = []
 
@@ -249,7 +296,7 @@ class BatteryHistory:
                 return Estimate("left", level / 100 * rated_hours(polling_rate) * 3600, "rated")
             return Estimate("left", level * per_pct, "use")
         if kind == CHARGING:
-            return Estimate("to_full", self._seconds_to_full(entries, level), "use")
+            return Estimate("to_full", self._seconds_to_full(entries, level, now), "use")
         return None
 
     # ---- history, for the Battery page ------------------------------------------------
@@ -385,10 +432,11 @@ class BatteryHistory:
 
     @staticmethod
     def _runs(entries: List[list], kind: str) -> List[List[list]]:
-        """Consecutive entries of one kind (a charge splits two discharges, and so on)."""
+        """Consecutive entries of one kind, or of the kinds in `kind` ("cf": charging up to full
+        included). A charge splits two discharges, and so on."""
         runs, cur = [], []
         for e in entries:
-            if e[2] == kind:
+            if e[2] in kind:
                 cur.append(e)
             elif cur:
                 runs.append(cur)
@@ -497,44 +545,62 @@ class BatteryHistory:
         return sum(max(0, c.to_level - c.from_level) for c in self.charges(limit=None)) / 100.0
 
     @staticmethod
-    def _charge_steps(run: List[list]) -> List[tuple]:
-        """(band, seconds) for each percent of the run whose start and end the app saw."""
+    def _charge_key(pct: int) -> int:
+        """Percents that take about the same time to charge: the 10 % band they are in (0-8), or
+        the percent itself from 90 up, where each takes longer than the one before."""
+        return pct if pct >= 90 else pct // 10
+
+    @classmethod
+    def _charge_steps(cls, run: List[list]) -> List[Tuple[int, float]]:
+        """(_charge_key, seconds) for each percent of the run whose start and end the app saw."""
         steps = []
         for a, b in zip(run, run[1:]):
             dt = b[0] - a[0]
-            if a[3] and b[3] and b[1] == a[1] + 1 and 0 < dt <= MAX_STEP_S:
-                steps.append((min(9, a[1] // 10), dt))
+            most = MAX_TOP_STEP_S if a[1] >= 90 else MAX_STEP_S
+            if a[3] and b[3] and b[1] == a[1] + 1 and 0 < dt <= most:
+                steps.append((cls._charge_key(a[1]), dt))
         return steps
 
-    def _seconds_to_full(self, entries: List[list], level: int) -> Optional[float]:
-        runs = self._runs(entries, CHARGING)
-        current = runs[-1] if runs and entries and entries[-1][2] == CHARGING else []
+    @staticmethod
+    def _typical(values: List[float]) -> float:
+        """The mean without the odd ones out (a percent the PC slept through). Not the median: the
+        app looks every 30 s, so equal steps read as 60 or 90 s and the median is always short."""
+        mid = statistics.median(values)
+        return statistics.fmean(v for v in values if v <= 3 * mid)
+
+    def _seconds_to_full(self, entries: List[list], level: int, now: float) -> Optional[float]:
+        def shape(key: int) -> float:
+            return TOP_SHAPE[key - 90] if key >= 90 else CHARGE_SHAPE[key]
+
+        runs = self._runs(entries, CHARGING + FULL)
+        current = runs[-1] if runs and entries[-1][2] == CHARGING else []
         past = runs[:-1] if current else runs
-        learned: Dict[int, float] = {}
-        by_band: Dict[int, List[float]] = {}
+        by_key: Dict[int, List[float]] = {}
         for run in past:
-            for band, dt in self._charge_steps(run):
-                by_band.setdefault(band, []).append(dt)
-        for band, values in by_band.items():
-            learned[band] = statistics.median(values)
+            for key, dt in self._charge_steps(run):
+                by_key.setdefault(key, []).append(dt)
+        learned = {key: self._typical(values) for key, values in by_key.items()}
 
         # Speed of this charge, as a factor of the learned (or typical) time per percent.
         now_steps = self._charge_steps(current)[-CURRENT_SAMPLES:]
         base: Optional[float] = None          # seconds per percent in the steady part
         if now_steps:
-            base = statistics.median(dt / CHARGE_SHAPE[band] for band, dt in now_steps)
+            base = self._typical([dt / shape(key) for key, dt in now_steps])
         scale = 1.0
-        if now_steps and learned:
-            ratios = [dt / learned[band] for band, dt in now_steps if band in learned]
-            if ratios:
-                scale = statistics.median(ratios)
+        ratios = [dt / learned[key] for key, dt in now_steps if key in learned]
+        if ratios:
+            scale = self._typical(ratios)
         if base is None and learned:
-            base = statistics.median(v / CHARGE_SHAPE[b] for b, v in learned.items())
+            base = statistics.median(v / shape(key) for key, v in learned.items())
         if base is None:
             return None
 
         total = 0.0
         for pct in range(max(0, level), 100):
-            band = min(9, pct // 10)
-            total += learned[band] * scale if band in learned else base * CHARGE_SHAPE[band]
+            key = self._charge_key(pct)
+            step = learned[key] * scale if key in learned else base * shape(key)
+            if pct == level and current and current[-1][1] == level and current[-1][3]:
+                # Part of this percent is done already (the last one takes over an hour)
+                step = max(step * 0.1, step - max(0.0, now - current[-1][0]))
+            total += step
         return total

@@ -553,6 +553,35 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(layer.lines[1][1], [(1, 94), (2, 55), (3, 0)])      # the whole rise
         self.assertEqual(layer.lines[2][1], [(3, 0), (4, 0), (5, 3)])        # flat at the top, then down
 
+    def test_battery_chart_shows_a_charge_just_begun(self):
+        """On 14 days a column is an hour: a 25-minute charge fits in the last one, which stood at
+        its middle: the line stopped at 9 % and the forecast started at 34 %."""
+        show = test_ui.AppTests.show_battery
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        now = time.time()
+        day = 86400.0
+        entries = [[now - 12 * day, 10, "c", 1]]
+        entries += [[now - 12 * day + 60 * k, 10 + k, "c", 1] for k in range(1, 90)]
+        entries += [[now - 12 * day + 3 * 3600, 100, "f", 1], [now - 12 * day + 4 * 3600, 100, "d", 1]]
+        entries += [[now - 11.8 * day + k * 0.12 * day, 99 - k, "d", 1] for k in range(91)]
+        entries += [[now - 1500 + 60 * k, 9 + k, "c", 1] for k in range(26)]
+        with app.battery_history._lock:
+            app.battery_history._entries = entries
+        show(self, app, 34, ChargeStatus.CHARGING)
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        for i in range(5):                                           # 7 days to a year
+            page.range_seg._select(i)
+            pump(app.root, 0.1)
+            chart = page.chart
+            cols = chart._rows[-1][4] if chart._view is None else chart._view[3]
+            self.assertAlmostEqual(cols[-1][1], 34, delta=0.1)       # the line ends at the level now...
+            self.assertTrue(cols[-1][4])                             # ...charging
+            self.assertEqual(chart.forecast[0], "to_full")           # and goes on from there
+        self.assertEqual(page.full_tile.texts[2], "3 h 00 to charge")   # the charge that filled it, not this one
+        app.hide_window()
+
     def test_battery_page_catches_up_when_the_window_comes_back(self):
         from saga_pro.device.protocol import BatteryInfo
         app = self.start(FakeMouse())

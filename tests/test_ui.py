@@ -744,6 +744,25 @@ class AppTests(unittest.TestCase):
         app.battery = BatteryInfo(level=level, charge=charge, temperature_c=25, voltage_mv=3700)
         app._sync_ui_from_state(silent=True)
 
+    def test_a_bogus_zero_after_plugging_in_is_asked_again(self):
+        """Plugged in again, the mouse said "0 %, not charging" once: a notification, and the
+        charge cut in two."""
+        mouse = FakeMouse()
+        app = self.start(mouse)
+        self.wait_idle(app)
+        level = [0]
+        mouse.read_battery = lambda: BatteryInfo(level=level[0], charge=ChargeStatus.NOT_CHARGING,
+                                                 temperature_c=25, voltage_mv=0 if level[0] == 0 else 3900)
+        with mock.patch.object(A, "NO_REPLY_RETRY_MS", 100):
+            app.refresh_async(silent=True)
+            pump(app.root, 0.05)
+            self.wait_idle(app)
+            self.assertEqual(app.battery.level, 76)                   # what was known stays
+            level[0] = 75
+            self.assertTrue(pump(app.root, 3, until=lambda: app.battery.level == 75))   # asked again
+        app.tray.notify.assert_not_called()
+        self.assertEqual([e[1] for e in app.battery_history.entries()], [76, 75])
+
     def test_low_battery_notification(self):
         app = self.start(FakeMouse())
         log = self.start_log()

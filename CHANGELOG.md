@@ -13,7 +13,12 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **README banner**: replaced with a high-contrast Bento layout highlighting the mouse, memory footprint, DPI scale, polling rate, lighting, and battery telemetry.
 
 ### Fixed
-- **Battery chart**: a charge of a few hours is blue all the way up (the first part of the rise was green on the 30-day and longer views).
+- **Battery chart**:
+  - A charge of a few hours is blue all the way up (the first part of the rise was green on the 30-day and longer views).
+  - A charge just begun shows at once, and the forecast starts where the line ends (the line could stop at 9 % with the forecast starting at 33 %).
+- **Time to full** counts the slow last percents (99 to 100 % alone takes over an hour): from 33 % it said 2 h for a charge of 4 h 30.
+- **A false "0 %"** that the mouse can give right after the cable is plugged in is ignored and asked again: it sent a low battery notification and cut the charge in two. One already in the history is dropped.
+- **Last full** shows how long the charge that filled the battery took, not the latest charge.
 
 ## [2.2] - 2026-12-10
 

@@ -107,6 +107,17 @@ def _fade_line(layer: StrokeLayer, a: Tuple[float, float], b: Tuple[float, float
         layer.polyline([(xa + (xb - xa) * f0, ya + (yb - ya) * f0), (xa + (xb - xa) * f1, ya + (yb - ya) * f1)],
                        c, width)
 
+
+def _until_now(curve, cols: list, now: float) -> list:
+    """The columns with the last one at the level of `now`, not of its middle: on a long view a
+    column is an hour or more, and a charge just begun would be missing from the line."""
+    if not cols or cols[-1][1] is None:
+        return cols
+    t, _v, lo, hi, _plugged = cols[-1]
+    _t, level, _lo, _hi, plugged = curve(now, now + 1, 1)[0]
+    return cols[:-1] + [(t, level, lo, hi, plugged)]
+
+
 def _midnight(t: float) -> float:
     lt = time.localtime(t)
     return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
@@ -192,7 +203,7 @@ class LevelChart(tk.Canvas):
         self._zoomed = end > now and abs((x1 - xn) / (end - now) - past_scale) > 0.05 * past_scale
         self._view = (start, now, end, [], forecast, xn)
         n = max(1, int(round(xn - x0)))
-        cols = curve(start, now, n)
+        cols = _until_now(curve, curve(start, now, n), now)
         self._view = (start, now, end, cols, forecast, xn)
         y20 = self._y(theme.LOW_BATTERY_PCT)
         first_k = next((k for k, c in enumerate(cols) if c[1] is not None), None)
@@ -369,6 +380,8 @@ class LevelChart(tk.Canvas):
 
             n = max(0, int(round(x_of(min(end, now)) - x0)))
             cols = curve(start, min(end, now), n) if n else []
+            if start <= now < end:
+                cols = _until_now(curve, cols, now)
             self._rows.append((start, end, top, base, cols, x_of, y_of, names))
             y20 = y_of(theme.LOW_BATTERY_PCT)
             self.create_line(x0, y20, x1, y20, fill=LOW_LINE, dash=(3, 3), tags=("plot",))
@@ -803,9 +816,9 @@ class BatteryPage:
         if last_full is None:
             self.full_tile.set("--", "Not seen yet", theme.MUTED)
         else:
-            done = next((c for c in charges if c.took is not None), None)
-            sub = f"{short_duration(done.took)} to charge" if done else time.strftime("At %H:%M",
-                                                                                       time.localtime(last_full))
+            done = next((c for c in charges if c.start <= last_full), None)      # the charge that filled it
+            sub = (f"{short_duration(done.took)} to charge" if done is not None and done.took is not None
+                   else time.strftime("At %H:%M", time.localtime(last_full)))
             self.full_tile.set(day_label(last_full, now), sub)
 
         self._draw_chart(hist, now, forecast)

@@ -8,7 +8,7 @@ from unittest import mock
 
 from saga_pro import battery_estimate as B
 from saga_pro import diagnostics
-from saga_pro.device.protocol import ChargeStatus
+from saga_pro.device.protocol import BatteryInfo, ChargeStatus
 
 D, C, F = ChargeStatus.NOT_CHARGING, ChargeStatus.CHARGING, ChargeStatus.FULLY_CHARGED
 H = 3600.0
@@ -240,9 +240,9 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertIsNone(self.hist.estimate(40, C, now=T0).seconds)        # just plugged in
         self.feed.run(40, 45, 60, C)                                # 1 min per %
         est = self.hist.estimate(45, C, now=self.feed.t)
-        expected = (35 + 10 * 1.6 + 10 * 2.6) * 60                 # slower after 80 %
+        expected = (35 + 10 * 1.5 + sum(B.TOP_SHAPE)) * 60         # slower after 80 %, a lot after 90 %
         self.assertAlmostEqual(est.seconds, expected, delta=120)
-        self.assertEqual(est.text(), "Full in ~1 h 15 min")
+        self.assertTrue(est.text().startswith("Full in ~3"), est.text())
 
     def test_time_to_full_learns_from_past_charges(self):
         self.feed.run(20, 100, 60, C)                               # steady 1 min per %...
@@ -251,6 +251,52 @@ class BatteryEstimateTests(unittest.TestCase):
         self.hist.record(60, C, self.feed.t)                        # plugged in again
         est = self.hist.estimate(60, C, now=self.feed.t)
         self.assertAlmostEqual(est.seconds, 40 * 60, delta=60)     # ...known right away
+
+    def test_time_to_full_counts_the_slow_last_percents(self):
+        """99 to 100 % takes over an hour: it was thrown away, and 2 h were promised out of 4.5."""
+        self.feed.run(30, 90, 70, C)
+        self.feed.run(90, 99, 10 * 60, C)
+        self.feed.t += 100 * 60 - 30
+        self.hist.record(99, C, self.feed.t)                        # (read all along, as by the poll)
+        self.feed.t += 30
+        self.hist.record(100, F, self.feed.t)
+        self.feed.run(100, 60, 1 * H, D)
+        self.hist.record(60, C, self.feed.t)
+        est = self.hist.estimate(60, C, now=self.feed.t)
+        self.assertAlmostEqual(est.seconds, 30 * 70 + 9 * 600 + 100 * 60, delta=400)
+        # In the last percent, the time it has been going on already is taken off
+        self.feed.run(60, 90, 70, C)
+        self.feed.run(90, 99, 10 * 60, C)
+        at99 = self.hist.estimate(99, C, now=self.feed.t).seconds
+        later = self.hist.estimate(99, C, now=self.feed.t + 30 * 60).seconds
+        self.assertAlmostEqual(at99 - later, 30 * 60, delta=1)
+        self.assertGreater(self.hist.estimate(99, C, now=self.feed.t + 9 * H).seconds, 0)
+
+    def test_a_reading_before_the_mouse_measured_is_not_believed(self):
+        def bat(level, charge=C, mv=3900):
+            return BatteryInfo(level=level, charge=charge, temperature_c=20, voltage_mv=mv)
+        check = B.ReadingCheck()
+        self.assertFalse(check.believable(bat(0, D, 0), T0))         # just switched on
+        self.assertTrue(check.believable(bat(32), T0 + 10))
+        self.assertFalse(check.believable(bat(0, D), T0 + 70))       # the cable plugged in again
+        self.assertFalse(check.believable(bat(60), T0 + 72))         # no battery jumps that far
+        self.assertTrue(check.believable(bat(33), T0 + 80))
+        self.assertTrue(check.believable(bat(80), T0 + 80 + 3 * H))  # charged with the PC off
+        # What it says for a minute is true, however odd
+        self.assertFalse(check.believable(bat(50), T0 + 3 * H + 120))
+        self.assertTrue(check.believable(bat(50), T0 + 3 * H + 182))
+
+    def test_a_bogus_reading_in_the_history_is_dropped(self):
+        """0 % for ten seconds in the middle of a charge, stored by 2.2, cut it in two."""
+        entries = [[T0 + 60 * k, 9 + k, "c", 1] for k in range(24)]
+        bogus = [T0 + 60 * 23 + 50, 0, "d", 1]
+        after = [[T0 + 60 * (24 + k), 33 + k, "c", 1] for k in range(3)]
+        real = [[T0 + 1 * H + 60, 34, "d", 1], [T0 + 12 * H, 5, "d", 0], [T0 + 12 * H + 60, 6, "c", 1]]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "entries": entries + [bogus] + after + real}, f)
+        hist = B.BatteryHistory(self.path)
+        self.assertEqual(hist.entries(), entries + after + real)     # a night unseen stays
+        self.assertEqual([(c.from_level, c.to_level) for c in hist.charges()], [(6, 6), (9, 35)])
 
     def test_full_and_other_states(self):
         self.assertEqual(self.hist.estimate(100, F).text(), "Fully charged")

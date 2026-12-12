@@ -41,7 +41,7 @@ from .ui.settings_page import SettingsPage
 from .ui.sidebar import BATTERY_ARROWS, Sidebar, battery_times
 from .ui.tray_panel import TrayPanel
 from .battery_alerts import BatteryAlerts
-from .battery_estimate import BatteryHistory, Estimate, usage_profile
+from .battery_estimate import BatteryHistory, Estimate, ReadingCheck, usage_profile
 from .click_filter import REPRESS_MS, ClickFilterProcess
 from .settings import LOW_ALERT_CHOICES, Settings
 from .mouse_memory import MouseMemory, fingerprint
@@ -290,6 +290,7 @@ class SagaProApp:
         self.memory = MouseMemory()
         # Battery readings over time, for "time left" and "full in" (battery_estimate.py)
         self.battery_history = BatteryHistory()
+        self._battery_check = ReadingCheck()
         # Low-battery / fully-charged notifications (battery_alerts.py), chosen in settings.json
         self.settings = Settings()
         # Seeded from the history, so a restart does not repeat a low-battery alert already shown.
@@ -1094,6 +1095,9 @@ class SagaProApp:
                 return
 
             bat = self.device.read_battery()
+            if not self._battery_check.believable(bat):       # still starting up: asked again shortly
+                raise NoReplyError(f"battery not measured yet: {bat.level}%, {bat.voltage_mv} mV, "
+                                   f"{bat.charge.label}")
             self._record_battery(bat)
             table = self.device.read_dpi_table()
             light: Optional[LightingState] = None
