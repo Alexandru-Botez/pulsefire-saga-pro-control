@@ -392,6 +392,16 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertIsNone(second.lasted)
         self.assertEqual(len(self.hist.charges(limit=1)), 1)
 
+    def test_a_charge_that_ended_with_the_pc_off_has_no_duration(self):
+        self.feed.run(10, 19, 60, C)
+        self.feed.wait(11 * H)                           # PC off; found full when it is on again
+        self.hist.record(100, F, self.feed.t)
+        self.feed.t += 60
+        self.hist.record(100, D, self.feed.t)
+        charge = self.hist.charges()[0]
+        self.assertEqual((charge.from_level, charge.to_level, charge.took), (10, 100, None))
+        self.assertEqual(charge.done_by, self.feed.t - 60)
+
     def test_bad_file_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write("{not json")

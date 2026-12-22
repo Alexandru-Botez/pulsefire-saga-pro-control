@@ -19,6 +19,7 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **Time to full** counts the slow last percents (99 to 100 % alone takes over an hour): from 33 % it said 2 h for a charge of 4 h 30.
 - **A false "0 %"** that the mouse can give right after the cable is plugged in is ignored and asked again: it sent a low battery notification and cut the charge in two. One already in the history is dropped.
 - **Last full** shows how long the charge that filled the battery took, not the latest charge.
+- **A charge that ends with the PC off** says "full by 14:19" instead of a duration that counted all the time the PC was off.
 
 ## [2.2] - 2026-12-10
 

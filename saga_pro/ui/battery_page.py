@@ -817,8 +817,12 @@ class BatteryPage:
             self.full_tile.set("--", "Not seen yet", theme.MUTED)
         else:
             done = next((c for c in charges if c.start <= last_full), None)      # the charge that filled it
-            sub = (f"{short_duration(done.took)} to charge" if done is not None and done.took is not None
-                   else time.strftime("At %H:%M", time.localtime(last_full)))
+            if done is not None and done.took is not None:
+                sub = f"{short_duration(done.took)} to charge"
+            elif done is not None and done.done_by is not None:       # filled up with the PC off
+                sub = time.strftime("Full by %H:%M", time.localtime(done.done_by))
+            else:
+                sub = time.strftime("At %H:%M", time.localtime(last_full))
             self.full_tile.set(day_label(last_full, now), sub)
 
         self._draw_chart(hist, now, forecast)
@@ -1129,17 +1133,21 @@ class BatteryPage:
             y = px(30 + i * 24)                   # under the switch
             c.create_line(0, y, w, y, fill=theme.HAIRLINE)
             yc = y + px(12)
-            if ch.took is None and ch.unplugged is None:
+            if ch.took is None and ch.done_by is None:
                 took, lasted = "Charging", "—"
             else:
-                took = short_duration(ch.took)
+                if ch.took is not None:
+                    took = f"took {short_duration(ch.took)}"
+                else:                             # it ended while the app was closed
+                    took = time.strftime("full by %H:%M" if ch.to_level >= 100 else "done by %H:%M",
+                                         time.localtime(ch.done_by))
                 lasted = short_duration(ch.lasted) if ch.lasted is not None else (
                     f"{short_duration(now - ch.unplugged)} so far" if ch.unplugged is not None else "—")
             row = (day_label(ch.start, now), f"{ch.from_level}% → {ch.to_level}%", took, lasted)
             self.charge_rows.append(row)
             c.create_text(0, yc, text=row[0], anchor="w", font=ui.font("label"), fill=theme.TEXT_2)
             c.create_text(px(84), yc, text=row[1], anchor="w", font=ui.font("mono"), fill=theme.TEXT)
-            c.create_text(px(214), yc, text="Charging" if took == "Charging" else f"took {took}", anchor="w",
+            c.create_text(px(214), yc, text=took, anchor="w",
                           font=ui.font("label"), fill=theme.INFO if took == "Charging" else theme.MUTED)
             if lasted != "—":
                 c.create_text(w, yc, text=f"lasted {lasted}", anchor="e", font=ui.font("label"), fill=theme.MUTED)

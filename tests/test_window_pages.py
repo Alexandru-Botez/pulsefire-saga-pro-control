@@ -372,7 +372,7 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page.tab_seg._selected_index(), 1)
         self.assertEqual(len(page.charge_rows), 1)
         date, charge, took, lasted = page.charge_rows[0]
-        self.assertEqual((charge, took), ("50% → 100%", "50 min"))
+        self.assertEqual((charge, took), ("50% → 100%", "took 50 min"))
         self.assertTrue(lasted.endswith("so far"))
         page.range_seg._select(0)                                    # 7 days
         self.assertEqual(page.chart_title.cget("text"), "Level · last 7 days")
@@ -580,6 +580,24 @@ class WindowPagesTests(unittest.TestCase):
             self.assertTrue(cols[-1][4])                             # ...charging
             self.assertEqual(chart.forecast[0], "to_full")           # and goes on from there
         self.assertEqual(page.full_tile.texts[2], "3 h 00 to charge")   # the charge that filled it, not this one
+        app.hide_window()
+
+    def test_battery_page_a_charge_that_ended_with_the_pc_off(self):
+        """Seen at 19 %, then full 11 hours later: "11 h 15 to charge" was the time the PC was off."""
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        now = time.time()
+        full = now - 7200
+        with app.battery_history._lock:
+            app.battery_history._entries = [[full - 40000, 18, "c", 1], [full - 39940, 19, "c", 1],
+                                            [full, 100, "f", 0], [full + 60, 100, "d", 1]]
+        app.select_page(A.PAGE_BATTERY)
+        pump(app.root, 0.1)
+        page = app.battery_page
+        at = time.strftime("%H:%M", time.localtime(full))
+        self.assertEqual(page.full_tile.texts[2], f"Full by {at}")
+        page.tab_seg._select(1)
+        self.assertEqual(page.charge_rows[0][2], f"full by {at}")
         app.hide_window()
 
     def test_battery_page_catches_up_when_the_window_comes_back(self):

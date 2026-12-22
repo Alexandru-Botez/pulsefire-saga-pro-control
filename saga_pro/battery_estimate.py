@@ -168,9 +168,10 @@ class Charge:
     start: float                  # when charging was first seen
     from_level: int
     to_level: int
-    took: Optional[float]         # seconds to the highest level (None: still charging)
+    took: Optional[float]         # seconds to the highest level (None: still charging, or `done_by`)
     unplugged: Optional[float]    # when it went back on battery (None: still on the cable)
     lasted: Optional[float]       # seconds on battery until the next charge (None: not charged since)
+    done_by: Optional[float] = None   # it ended while the app was closed: first seen done then
 
 
 class ReadingCheck:
@@ -421,13 +422,14 @@ class BatteryHistory:
         for n, (a, b) in enumerate(sessions):
             run = entries[a:b + 1]
             top = max(e[1] for e in run)
-            reached = next(e[0] for e in run if e[1] == top or e[2] == FULL)
+            end = next(e for e in run if e[1] == top or e[2] == FULL)
+            unseen = end is not run[0] and not end[3]       # the PC was off: no telling how long it took
             still = b == len(entries) - 1 and run[-1][2] == CHARGING
             unplugged = entries[b + 1][0] if b + 1 < len(entries) else None
             nxt = sessions[n + 1][0] if n + 1 < len(sessions) else None
             lasted = (entries[nxt][0] - unplugged) if (nxt is not None and unplugged is not None) else None
-            out.append(Charge(run[0][0], run[0][1], top, None if still else reached - run[0][0],
-                              unplugged, lasted))
+            out.append(Charge(run[0][0], run[0][1], top, None if still or unseen else end[0] - run[0][0],
+                              unplugged, lasted, end[0] if unseen and not still else None))
         return list(reversed(out))
 
     @staticmethod
