@@ -600,6 +600,44 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page.charge_rows[0][2], f"full by {at}")
         app.hide_window()
 
+    def test_battery_page_days_with_the_pc_off(self):
+        """41 %, the PC off for three and a half days, then full: hatched and named, not a charge."""
+        app = self.start(FakeMouse())
+        app.show_window(refresh=False)
+        now = time.time()
+        off, back = now - 85 * 3600, now - 2 * 3600
+        hist = app.battery_history
+        with hist._lock:
+            hist._entries = [[off - k * 5000, 41 + k, "d", 1] for k in range(50, -1, -1)] + [
+                [back, 100, "f", 0], [back + 600, 100, "d", 1]]
+            hist._gaps = [[off, back, "pc"]]
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        chart = page.chart
+        for i in range(5):                                           # 7 days to a year
+            page.range_seg._select(i)
+            pump(app.root, 0.1)
+            cols = [c for row in chart._rows for c in row[4]] if chart._rows else chart._view[3]
+            self.assertFalse(any(c[4] for c in cols if c[0] < back - 86400 / 2))    # no charge drawn
+            self.assertTrue(any(c[1] is None for c in cols if off < c[0] < back))
+            self.assertTrue(chart.gap_labels)
+        page.range_seg._select(0)
+        pump(app.root, 0.1)
+        self.assertEqual(chart.gap_labels, ["PC off · 3 d 11 h"])
+        chart.show_at(chart._x(now - 40 * 3600))                     # pointing at it
+        self.assertEqual(chart.hover_text, f"PC off 3 d 11 h · {BP.when_label(off)} – {BP.when_label(back)}")
+        at = time.strftime("%H:%M", time.localtime(back))
+        self.assertEqual(page.full_tile.texts[2], f"Full by {at}")
+        self.assertEqual(page.charge_rows[0][1:3], ("41% → 100%", f"PC off · full {at}"))
+        with hist._lock:                                             # a view that starts inside the gap
+            hist._entries = [[now - 200 * 3600, 41, "d", 1], [back, 40, "d", 0]]
+            hist._gaps = [[now - 200 * 3600, back, "mouse"]]
+        page.refresh()
+        self.assertTrue(chart.gap_labels[0].startswith("Mouse off · 8 d 6 h"))
+        texts = [chart.itemcget(i, "text") for i in chart.find_withtag("plot") if chart.type(i) == "text"]
+        self.assertFalse([t for t in texts if t.startswith("No data")])
+        app.hide_window()
+
     def test_battery_page_catches_up_when_the_window_comes_back(self):
         from saga_pro.device.protocol import BatteryInfo
         app = self.start(FakeMouse())

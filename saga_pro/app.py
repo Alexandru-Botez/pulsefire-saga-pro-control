@@ -1078,6 +1078,10 @@ class SagaProApp:
         ok = False        # True once battery and settings were read from an awake mouse
         answered = False  # True once the mouse or the dongle answered at all
         try:
+            self.battery_history.alive()
+        except Exception as exc:
+            diagnostics.log_exception("Noting that the app is running failed", exc)
+        try:
             dev_info = self.device.ensure_connected()
             self._conn_base = dev_info.connection_label
             self._watch_link(dev_info)

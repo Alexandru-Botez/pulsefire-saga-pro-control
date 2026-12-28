@@ -19,6 +19,10 @@ and polling rate at that moment; the last year, a few hundred KB at most), and e
   speed of the charge going on now (charger, USB port). Without past charges it uses the
   current speed and the slowdown measured on this mouse.
 
+A day or more without a reading (the PC off, the mouse switched off or away) is written down as a
+gap, so the chart doesn't draw it as a slow charge or drain. To know when it began, the time of the
+last reading is kept in battery_seen.json, saved every few minutes.
+
 Nothing extra is asked of the mouse: it uses the battery readings the app makes anyway.
 """
 
@@ -38,6 +42,10 @@ from .device.protocol import BatteryInfo, ChargeStatus
 from .lighting import config_dir
 
 FILE_NAME = "battery_history.json"
+SEEN_FILE_NAME = "battery_seen.json"  # when the mouse was last read and the app last running
+SEEN_SAVE_S = 5 * 60                 # ...saved this often: how far off the start of a gap can be
+GAP_S = 24 * 3600                    # this long without a reading is a gap (a night never is)
+UNSEEN_RISE_PCT = 5                  # up this much between two readings: it was charged unseen
 KEEP_SECONDS = 5 * 365 * 86400       # history kept on disk: 5 years (one line per percent, ~200 KB a year)
 KEEP_ENTRIES = 100000                # ...and at most this many lines (~4 MB), whatever the use
 HALF_LIFE_S = 7 * 86400              # discharging speed: a day a week old counts half as much
@@ -62,6 +70,7 @@ CHARGE_SHAPE = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5]
 TOP_SHAPE = [3.0, 4.0, 5.0, 5.0, 5.5, 7.0, 10.0, 14.0, 27.0, 90.0]
 
 DISCHARGING, CHARGING, FULL, OTHER = "d", "c", "f", "x"
+PC_OFF, MOUSE_OFF = "pc", "mouse"     # why there was no reading: the app not running, or no answer
 
 
 def usage_profile(lights_on: Optional[bool], brightness: Optional[int], polling_rate: Optional[int]) -> str:
@@ -172,6 +181,15 @@ class Charge:
     unplugged: Optional[float]    # when it went back on battery (None: still on the cable)
     lasted: Optional[float]       # seconds on battery until the next charge (None: not charged since)
     done_by: Optional[float] = None   # it ended while the app was closed: first seen done then
+    unseen: bool = False          # all of it was: `start` is when the mouse was found charged
+
+
+@dataclass
+class Gap:
+    """A day or more without a battery reading."""
+    start: float                  # the last reading before it
+    end: float                    # the first one after it (infinite: still going on)
+    kind: str                     # PC_OFF or MOUSE_OFF
 
 
 class ReadingCheck:
@@ -225,6 +243,12 @@ class BatteryHistory:
         self._last_seen: Optional[tuple] = None   # (time, level, kind) of the last reading this run
         self._unsaved = False                     # the last save failed: try again
         self._cache: Dict[str, tuple] = {}        # name -> (state of the history, what was worked out)
+        self._gaps: List[list] = []               # [start, end, PC_OFF or MOUSE_OFF], oldest first
+        self._seen_path = os.path.join(os.path.dirname(self.path), SEEN_FILE_NAME)
+        self._read_at: Optional[float] = None     # the last reading, of an earlier run too
+        self._alive_at: Optional[float] = None    # when the app was last running
+        self._closed_s = 0.0                      # longest time it was not, since the last reading
+        self._seen_saved = (0.0, 0.0)             # the reading and the moment last saved there
         try:
             with open(self.path, encoding="utf-8") as f:
                 data = json.load(f)
@@ -232,13 +256,71 @@ class BatteryHistory:
             self._entries = [[float(e[0]), int(e[1]), str(e[2]), int(e[3])] + ([str(e[4])] if len(e) == 5 else [])
                              for e in entries if isinstance(e, list) and len(e) in (4, 5)]
             self._entries = _without_odd_readings(self._entries)
+            try:
+                self._gaps = [[float(g[0]), float(g[1]), str(g[2])] for g in data["gaps"]]
+            except (KeyError, ValueError, TypeError, IndexError):      # written by a version before them
+                self._gaps = self._gaps_between(self._entries)
         except (OSError, ValueError, TypeError, IndexError):
             self._entries = []
+        try:
+            with open(self._seen_path, encoding="utf-8") as f:
+                seen = json.load(f)
+            read_at, alive_at, closed = float(seen["read"]), float(seen["alive"]), float(seen["closed"])
+            self._read_at, self._alive_at, self._closed_s = read_at, alive_at, closed
+        except (OSError, ValueError, TypeError, KeyError):
+            pass                                  # none yet: known from the next reading on
+
+    @staticmethod
+    def _gaps_between(entries: List[list]) -> List[list]:
+        """The gaps in a history from before they were written down: a day or more up to a change
+        the app didn't see happen. Not after "full": it can stay at 100 % on the cable for days."""
+        return [[a[0], b[0], PC_OFF] for a, b in zip(entries, entries[1:])
+                if not b[3] and a[2] != FULL and b[0] - a[0] >= GAP_S]
 
     # ---- readings -----------------------------------------------------------------------
 
+    def alive(self, now: Optional[float] = None) -> None:
+        """The app is running, whether the mouse answers or not: tells the PC off from the mouse off."""
+        now = time.time() if now is None else now
+        with self._lock:
+            self._tick(now)
+        self._save_seen(now)
+
+    def _tick(self, now: float) -> None:
+        if self._alive_at is not None:
+            self._closed_s = max(self._closed_s, now - self._alive_at)
+        self._alive_at = now
+
+    def _save_seen(self, now: float) -> None:
+        """Every few minutes, and at once when the mouse is back after longer than that. A failed
+        save only makes the start of a gap less exact."""
+        with self._lock:
+            if self._read_at is None:
+                return
+            read_at, saved_at = self._seen_saved
+            if 0 <= now - saved_at < SEEN_SAVE_S and self._read_at - read_at < SEEN_SAVE_S:
+                return
+            self._seen_saved = (self._read_at, now)
+            seen = {"read": round(self._read_at, 1), "alive": round(now, 1), "closed": round(self._closed_s, 1)}
+        self._write(self._seen_path, seen)
+
+    def _end_gap(self, now: float) -> bool:
+        """At a reading: writes down the gap it ends, if any, with the level held until its start."""
+        if self._read_at is None or not self._entries:
+            return False
+        last = self._entries[-1]
+        start = round(max(self._read_at, last[0]), 1)
+        if now - start < GAP_S:
+            return False
+        if start > last[0]:
+            self._entries.append([start, last[1], last[2], 0] + last[4:])
+        kind = PC_OFF if self._closed_s >= (now - start) / 2 else MOUSE_OFF
+        self._gaps.append([start, round(now, 1), kind])
+        return True
+
     def record(self, level: int, charge: ChargeStatus, now: Optional[float] = None) -> None:
-        """A battery reading. Stored only when the percentage or the charge state changed."""
+        """A battery reading. Stored only when the percentage or the charge state changed, or
+        after a gap."""
         now = time.time() if now is None else now
         kind = _kind(charge)
         if not 0 <= level <= 100:
@@ -246,10 +328,12 @@ class BatteryHistory:
         with self._lock:
             prev = self._last_seen
             self._last_seen = (now, level, kind)
+            self._tick(now)
+            after_gap = self._end_gap(now)
+            self._read_at, self._closed_s = now, 0.0
             last = self._entries[-1] if self._entries else None
-            changed = last is None or last[1] != level or last[2] != kind
-            if not changed and not self._unsaved:
-                return
+            changed = after_gap or last is None or last[1] != level or last[2] != kind
+            store = changed or self._unsaved
             if changed:
                 # The change happened since the previous reading, a moment ago: its time is right.
                 seen = int(prev is not None and now - prev[0] <= CONTINUOUS_S)
@@ -259,9 +343,13 @@ class BatteryHistory:
                 self._entries.append(entry)
                 cutoff = now - KEEP_SECONDS
                 self._entries = [e for e in self._entries if e[0] >= cutoff][-KEEP_ENTRIES:]
-            entries = list(self._entries)
+                self._gaps = [g for g in self._gaps if g[1] >= cutoff]
+            entries, gaps = list(self._entries), list(self._gaps)
             was_unsaved = self._unsaved
-        err = self._save(entries)
+        self._save_seen(now)
+        if not store:
+            return
+        err = self._save(entries, gaps)
         with self._lock:
             self._unsaved = err is not None
         # A failed save is tried again on the next reading (every 30 s), logged once.
@@ -270,13 +358,17 @@ class BatteryHistory:
         elif err is None and was_unsaved:
             diagnostics.log("Battery history saved again")
 
-    def _save(self, entries: List[list]) -> Optional[OSError]:
+    def _save(self, entries: List[list], gaps: List[list]) -> Optional[OSError]:
+        return self._write(self.path, {"version": 1, "entries": entries, "gaps": gaps})
+
+    @staticmethod
+    def _write(path: str, data: dict) -> Optional[OSError]:
         try:
-            os.makedirs(os.path.dirname(self.path), exist_ok=True)
-            tmp = self.path + ".tmp"
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"version": 1, "entries": entries}, f, separators=(",", ":"))
-            os.replace(tmp, self.path)
+                json.dump(data, f, separators=(",", ":"))
+            os.replace(tmp, path)
             return None
         except OSError as exc:
             return exc        # for example the file held open by another program for a moment
@@ -317,6 +409,16 @@ class BatteryHistory:
         with self._lock:
             return list(self._entries)
 
+    def gaps(self) -> List[Gap]:
+        """The times without readings of a day or more, oldest first, with the one going on now."""
+        with self._lock:
+            out = [Gap(*g) for g in self._gaps]
+            if (self._read_at is not None and self._alive_at is not None and self._entries
+                    and self._alive_at - self._read_at >= GAP_S):
+                kind = PC_OFF if self._closed_s >= (self._alive_at - self._read_at) / 2 else MOUSE_OFF
+                out.append(Gap(max(self._read_at, self._entries[-1][0]), float("inf"), kind))
+        return out
+
     def _cached(self, name: str, entries: List[list], work):
         """work(entries), kept until the history changes. Readings are only added at the end and
         dropped from the start, so their count, the first and the last say whether it did (five
@@ -336,10 +438,12 @@ class BatteryHistory:
                     ) -> List[Tuple[float, Optional[float], Optional[float], Optional[float], bool]]:
         """The level over [start, end) in `n` equal columns (a pixel each, for the chart), oldest
         first: (column middle, level there, lowest and highest in the column, plugged in during
-        it). Straight between readings (levels are written down only when they change; time
+        it). Straight between readings (levels are written down only when they change; a night
         asleep or with the app closed is a straight line too), the last level held after the
-        last reading, None before the history starts."""
+        last reading, None before the history starts and in a gap."""
         entries = self.entries()
+        gaps = self.gaps()
+        gap_starts = {g.start for g in gaps}
         out: List[Tuple[float, Optional[float], Optional[float], Optional[float], bool]] = []
         if n <= 0 or end <= start:
             return out
@@ -351,6 +455,8 @@ class BatteryHistory:
             if j >= last:
                 return float(entries[last][1])
             a, b = entries[j], entries[j + 1]
+            if a[0] in gap_starts:
+                return float(a[1])
             span = b[0] - a[0]
             return a[1] + (b[1] - a[1]) * ((t - a[0]) / span if span > 0 else 1.0)
 
@@ -361,7 +467,8 @@ class BatteryHistory:
                 return entries[last][2] in (CHARGING, FULL)
             # Plugged in from a reading on the cable, or when the level went up; not the time before
             # the first reading on the cable (a night on battery before a charge stays on battery)
-            return entries[j][2] in (CHARGING, FULL) or entries[j + 1][1] > entries[j][1]
+            return entries[j][2] in (CHARGING, FULL) or (
+                entries[j + 1][1] > entries[j][1] and entries[j][0] not in gap_starts)
 
         width = (end - start) / n
         j = bisect.bisect_right(entries, start, key=lambda e: e[0]) - 1     # the last reading at or before start
@@ -382,6 +489,9 @@ class BatteryHistory:
             if jj >= 0:
                 vals.append(value(t1, jj))
                 vc = value(tc, jc) if jc >= 0 else vals[0]
+            if any(g.start < tc < g.end for g in gaps):
+                out.append((tc, None, None, None, False))
+                continue
             got = [v for v in vals if v is not None]
             out.append((tc, vc, min(got) if got else None, max(got) if got else None, charging and bool(got)))
         return out
@@ -406,28 +516,42 @@ class BatteryHistory:
 
     @staticmethod
     def _all_charges(entries: List[list]) -> List[Charge]:
-        sessions: List[Tuple[int, int]] = []      # [first, last] entry index of each charge
+        sessions: List[Tuple[int, int, bool]] = []      # first and last entry index of each charge, all unseen
         i = 0
         while i < len(entries):
-            if entries[i][2] in (CHARGING, FULL):
+            prev, e = entries[i - 1] if i else None, entries[i]
+            # On battery at the last reading, much higher at this one: charged with the app closed
+            unseen = (prev is not None and not e[3] and prev[2] == DISCHARGING and e[2] != CHARGING
+                      and e[1] - prev[1] >= UNSEEN_RISE_PCT)
+            if e[2] in (CHARGING, FULL):
                 j = i
                 while j + 1 < len(entries) and entries[j + 1][2] in (CHARGING, FULL):
                     j += 1
-                if any(e[2] == CHARGING for e in entries[i:j + 1]):
-                    sessions.append((i, j))
+                if unseen or any(x[2] == CHARGING for x in entries[i:j + 1]):
+                    sessions.append((i, j, unseen))
                 i = j + 1
             else:
+                if unseen:                                    # and unplugged before the app was back
+                    sessions.append((i, i, True))
                 i += 1
         out: List[Charge] = []
-        for n, (a, b) in enumerate(sessions):
+        for n, (a, b, all_unseen) in enumerate(sessions):
             run = entries[a:b + 1]
             top = max(e[1] for e in run)
             end = next(e for e in run if e[1] == top or e[2] == FULL)
             unseen = end is not run[0] and not end[3]       # the PC was off: no telling how long it took
             still = b == len(entries) - 1 and run[-1][2] == CHARGING
             unplugged = entries[b + 1][0] if b + 1 < len(entries) else None
-            nxt = sessions[n + 1][0] if n + 1 < len(sessions) else None
-            lasted = (entries[nxt][0] - unplugged) if (nxt is not None and unplugged is not None) else None
+            if all_unseen and run[0][2] == DISCHARGING:
+                unplugged = run[0][0]
+            until = None                          # the next charge, or the last reading before one unseen
+            if n + 1 < len(sessions):
+                nxt = sessions[n + 1]
+                until = entries[nxt[0] - 1 if nxt[2] else nxt[0]][0]
+            lasted = until - unplugged if (until is not None and unplugged is not None) else None
+            if all_unseen:
+                out.append(Charge(run[0][0], entries[a - 1][1], top, None, unplugged, lasted, run[0][0], True))
+                continue
             out.append(Charge(run[0][0], run[0][1], top, None if still or unseen else end[0] - run[0][0],
                               unplugged, lasted, end[0] if unseen and not still else None))
         return list(reversed(out))

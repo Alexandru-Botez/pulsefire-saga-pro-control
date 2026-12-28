@@ -402,6 +402,76 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual((charge.from_level, charge.to_level, charge.took), (10, 100, None))
         self.assertEqual(charge.done_by, self.feed.t - 60)
 
+    def test_a_day_without_readings_is_a_gap(self):
+        """The PC off for three days at 41 %, the mouse found full: a slow charge on the chart."""
+        self.feed.run(43, 41, 1 * H, D)
+        for _ in range(60):                              # still 41 % for half an hour
+            self.feed.t += 30
+            self.hist.record(41, D, self.feed.t)
+        off = self.feed.t
+        self.feed.t += 83 * H
+        hist = B.BatteryHistory(self.path)               # started again
+        hist.alive(self.feed.t - 60)
+        hist.record(100, F, self.feed.t)
+        gap, = hist.gaps()
+        self.assertAlmostEqual(gap.start, off, delta=B.SEEN_SAVE_S)
+        self.assertEqual((gap.end, gap.kind), (self.feed.t, B.PC_OFF))
+        cols = hist.level_curve(off - 2 * H, self.feed.t + 2 * H, 87)          # an hour a column
+        self.assertFalse(any(c[4] for c in cols[:-2]))                          # nothing charging
+        self.assertEqual([c[1] for c in cols[3:84]], [None] * 81)
+        self.assertAlmostEqual(cols[1][1], 41, delta=0.1)                       # held until the gap
+        self.assertEqual(cols[-1][1], 100)
+        charge, = hist.charges()
+        self.assertTrue(charge.unseen)
+        self.assertEqual((charge.from_level, charge.to_level, charge.took, charge.done_by),
+                         (41, 100, None, self.feed.t))
+        self.assertAlmostEqual(hist.charge_cycles(), 0.59)
+        again = B.BatteryHistory(self.path)                                     # and it is kept
+        self.assertEqual((again.gaps(), again.entries()), (hist.gaps(), hist.entries()))
+
+    def test_a_night_is_not_a_gap_even_at_the_same_level_for_days(self):
+        self.hist.record(100, F, T0)
+        for k in range(1, 12 * 48):                      # full on the cable for two days
+            self.hist.record(100, F, T0 + k * 300)
+        t = T0 + 12 * 48 * 300 + 11 * H                  # then a night with the PC off
+        hist = B.BatteryHistory(self.path)
+        hist.record(99, D, t)
+        self.assertEqual(hist.gaps(), [])
+        self.assertEqual(B.BatteryHistory(self.path).gaps(), [])
+
+    def test_the_mouse_off_with_the_pc_on(self):
+        self.hist.record(60, D, T0)
+        for k in range(1, 30):
+            self.hist.alive(T0 + k * H)                  # the app runs, the mouse doesn't answer
+        gap, = self.hist.gaps()
+        self.assertEqual((gap.start, gap.end, gap.kind), (T0, float("inf"), B.MOUSE_OFF))    # going on
+        self.assertIsNone(self.hist.level_curve(T0 + 28 * H, T0 + 29 * H, 1)[0][1])
+        self.hist.record(60, D, T0 + 30 * H)             # back at the same level
+        self.hist.record(59, D, T0 + 31 * H)
+        gap, = self.hist.gaps()
+        self.assertEqual((gap.start, gap.end, gap.kind), (T0, T0 + 30 * H, B.MOUSE_OFF))
+        self.assertAlmostEqual(self.hist.level_curve(T0 + 30 * H, T0 + 31 * H, 1)[0][1], 59.5)
+
+    def test_gaps_of_an_older_history(self):
+        """Written before gaps were: found from the readings; a broken list loses no readings."""
+        entries = [[T0, 41, "d", 1], [T0 + 84 * H, 100, "f", 0], [T0 + 85 * H, 100, "d", 1],
+                   [T0 + 95 * H, 92, "d", 0]]
+        for extra in ({}, {"gaps": "?"}, {"gaps": [[1]]}):
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "entries": entries, **extra}, f)
+            hist = B.BatteryHistory(self.path)
+            self.assertEqual(hist.entries(), entries)
+            self.assertEqual(hist.gaps(), [B.Gap(T0, T0 + 84 * H, B.PC_OFF)])
+
+    def test_charged_and_unplugged_with_the_pc_off(self):
+        entries = [[T0, 90, "c", 1], [T0 + 60, 91, "c", 1], [T0 + 120, 91, "d", 1], [T0 + 50 * H, 40, "d", 1],
+                   [T0 + 60 * H, 98, "d", 0], [T0 + 61 * H, 99, "d", 0]]        # +1 %: only the battery at rest
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "entries": entries}, f)
+        new, old = B.BatteryHistory(self.path).charges()
+        self.assertEqual((new.from_level, new.to_level, new.unplugged, new.unseen), (40, 98, T0 + 60 * H, True))
+        self.assertAlmostEqual(old.lasted, 50 * H - 120)                        # until last seen on battery
+
     def test_bad_file_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write("{not json")

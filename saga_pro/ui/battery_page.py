@@ -16,10 +16,10 @@ from __future__ import annotations
 
 import time
 import tkinter as tk
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import theme
-from ..battery_estimate import Charge, Estimate
+from ..battery_estimate import MOUSE_OFF, Charge, Estimate, Gap
 from ..device.protocol import BatteryInfo, ChargeStatus
 from .gfx import Image, StrokeLayer, mix, rgb_to_hex, sd_circle
 from .performance_page import TITLE_H, page_title
@@ -55,6 +55,16 @@ def short_duration(seconds: Optional[float]) -> str:
         h, m = divmod(minutes, 60)
         return f"{h} h {m:02d}"
     return f"{minutes / 1440:.1f} d"
+
+
+def gap_name(gap: Gap) -> str:
+    return "Mouse off" if gap.kind == MOUSE_OFF else "PC off"
+
+
+def gap_duration(seconds: float) -> str:
+    """'3 d 11 h', '2 d'."""
+    days, hours = divmod(int(round(seconds / 3600)), 24)
+    return f"{days} d {hours} h" if hours else f"{days} d"
 
 
 def future_label(t: float, now: float) -> str:
@@ -138,8 +148,9 @@ class LevelChart(tk.Canvas):
     """The battery level over time as a smooth line (anti-aliased: gfx.StrokeLayer) with the area
     under it, blue while plugged in, over a red band under 20 %; past "now" a dashed forecast
     to empty (or full) on the same time scale. Under it a calendar: each day's number with the
-    month when it changes (over a year: the months, with the year). Pointing at it shows the
-    time and the level there."""
+    month when it changes (over a year: the months, with the year). A day or more without
+    readings is hatched and named ("PC off · 3 d 11 h"), with the line cut there. Pointing at it
+    shows the time and the level there."""
 
     def __init__(self, parent: tk.Misc, ui: Ui, width: int, height: int) -> None:
         self.ui = ui
@@ -164,6 +175,8 @@ class LevelChart(tk.Canvas):
         self._rows: List[tuple] = []
         self._row_gap = px(4)
         self._now = 0.0
+        self._gaps: List[Gap] = []
+        self.gap_labels: List[str] = []                      # one a gap in sight, "" when too thin (tests)
         self._forecast: Optional[Tuple[str, float, int]] = None
         self.hover_row: Optional[int] = None                 # (tests)
         self.on_open: Optional[Callable[[float, float], None]] = None   # a row clicked: its months
@@ -187,20 +200,22 @@ class LevelChart(tk.Canvas):
         return self._top + (self._plot_h - self._top) * (1 - max(0.0, min(100.0, level)) / 100)
 
     def set_view(self, curve, start: float, now: float, end: float, now_share: float = 1.0,
-                 forecast: Optional[Tuple[str, float, int]] = None) -> None:
-        """`curve(start, end, n)`: BatteryHistory.level_curve. The chart shows the past from
+                 forecast: Optional[Tuple[str, float, int]] = None, gaps: Sequence[Gap] = ()) -> None:
+        """`curve(start, end, n)`: BatteryHistory.level_curve, `gaps`: BatteryHistory.gaps(). The chart shows the past from
         `start` to `now` on the first `now_share` of its width, then until `end` (when
         `forecast` = (kind, seconds, level now)) a dashed line to empty ("left") or full
         ("to_full"): on the same time scale when the shares match, else zoomed in."""
         self.delete("plot")
         self._hide_hover()
         self._rows = []
+        self._gaps, self.gap_labels = list(gaps), []
         self.configure(cursor="")
         ui, px = self.ui, self.ui.px
         x0, x1, h = self._x0, self._x1, self._plot_h
         xn = x0 + (x1 - x0) * now_share
         past_scale = (xn - x0) / (now - start)
         self._zoomed = end > now and abs((x1 - xn) / (end - now) - past_scale) > 0.05 * past_scale
+        self._now = now
         self._view = (start, now, end, [], forecast, xn)
         n = max(1, int(round(xn - x0)))
         cols = _until_now(curve, curve(start, now, n), now)
@@ -208,14 +223,15 @@ class LevelChart(tk.Canvas):
         y20 = self._y(theme.LOW_BATTERY_PCT)
         first_k = next((k for k, c in enumerate(cols) if c[1] is not None), None)
         no_data_x = x0 + first_k if first_k is not None else xn          # where the history starts
-        if no_data_x > x0 + px(4):                          # before it: hatched, not "empty battery"
+        in_gap = self._gap_at(start) is not None            # it starts earlier: a gap, not "no data yet"
+        if no_data_x > x0 + px(4) and not in_gap:           # before it: hatched, not "empty battery"
             self._hatch(x0, self._top, no_data_x, h)
         days = self._draw_axis(start, now, end)
         if days is not None:                                # today, a shade lighter
             self.create_rectangle(days[0], self._top - px(4), days[1], h, width=0,
                                   fill=rgb_to_hex(mix(theme.SURFACE, theme.TEXT, 0.035)), tags=("plot",))
         runs = self._runs(cols, x0, self._y)
-        if runs:                                            # end the line at "now", exactly
+        if runs and cols[-1][1] is not None:                # end the line at "now", exactly
             last = runs[-1][-1]
             runs[-1].append((self._x(now), last[1], last[2], last[3], last[4]))
         self._draw_area(runs, h, y20, self._y, band=1 / past_scale > 3 * 3600)   # long views: a column is hours
@@ -234,6 +250,13 @@ class LevelChart(tk.Canvas):
         layer = StrokeLayer(self._cw, h + 1)
         width = max(1.5, 2 * ui.scale)
         self._stroke(layer, runs, width)
+        for gap in self._gaps:                              # a dot on each side: the readings around it
+            for k in (int(self._x(gap.start) - x0) if gap.start > start else -1,
+                      int(self._x(gap.end) - x0) + 1 if gap.end < now else -1):
+                k = min(k, len(cols) - 1)
+                if k >= 0 and cols[k][1] is not None:
+                    layer.polyline([(x0 + k + 0.5, self._y(cols[k][1]))],
+                                   theme.INFO if cols[k][4] else theme.SUCCESS, 3 * width)
         self.points = sum(len(r) for r in runs) - (1 if runs else 0)
         self.first_data = next((t for t, v, *_ in cols if v is not None), None)
         self.forecast = None
@@ -248,10 +271,33 @@ class LevelChart(tk.Canvas):
             self.create_rectangle(xn + px(1), 0, xn + wn + px(7), hn, width=0, fill=theme.SURFACE, tags=("plot",))
             self.create_text(xn + px(4), 0, text="Now", anchor="nw", font=ui.font("label"), fill=theme.TEXT_2,
                              tags=("plot",))
-        if not runs or (runs[0][0][0] - x0) > (x1 - x0) * 0.3:   # mostly empty: say why
+        self._draw_gaps(start, now, self._x, self._top, h)
+        if not in_gap and (not runs or (runs[0][0][0] - x0) > (x1 - x0) * 0.3):   # mostly empty: say why
             right = runs[0][0][0] if runs else self._x(now)
             self._note((x0 + right) / 2, (self._top + h) / 2, "No data yet" if not runs else "No data before this")
         self.tag_raise("forecast_label")
+
+    # ---- times without readings ----------------------------------------------------------
+
+    def _gap_at(self, t: float) -> Optional[Gap]:
+        return next((g for g in self._gaps if g.start < t < g.end), None)
+
+    def _draw_gaps(self, start: float, end: float, x_of, top: float, base: float) -> None:
+        """Each gap between `start` and `end` hatched, with its name and how long it was if they fit."""
+        ui, px = self.ui, self.ui.px
+        for gap in self._gaps:
+            a, b = max(start, gap.start), min(end, gap.end)
+            if b <= a:
+                continue
+            xa, xb = x_of(a), x_of(b)
+            self._hatch(xa, top, xb, base)
+            name = gap_name(gap)
+            until = min(gap.end, self._now)
+            text = next((t for t in (f"{name} · {gap_duration(until - gap.start)}", name)
+                         if ui.measure(t, "label") + px(20) <= xb - xa), "")
+            self.gap_labels.append(text)
+            if text:
+                self._note((xa + xb) / 2, (top + base) / 2, text)
 
     # ---- the line, the area under it ----------------------------------------------------
 
@@ -344,7 +390,8 @@ class LevelChart(tk.Canvas):
 
     # ---- the year, folded ---------------------------------------------------------------
 
-    def set_year(self, curve, now: float, forecast: Optional[Tuple[str, float, int]] = None) -> None:
+    def set_year(self, curve, now: float, forecast: Optional[Tuple[str, float, int]] = None,
+                 gaps: Sequence[Gap] = ()) -> None:
         """The last 12 months (this one last) in 4 rows of 3, each row the line view on its own
         scale: the area, blue while plugged in, the red band under 20 %, each month named where
         it starts. In the last row the forecast goes on in the rest of this month. Clicking a
@@ -354,6 +401,7 @@ class LevelChart(tk.Canvas):
         ui, px = self.ui, self.ui.px
         self._view, self._zoomed = None, False
         self._now, self._forecast = now, forecast
+        self._gaps, self.gap_labels = list(gaps), []
         x0, x1 = px(2), self._x1
         total = self._plot_h + px(AXIS_H)
         gap, strip = self._row_gap, ui.linespace("tiny")
@@ -385,7 +433,7 @@ class LevelChart(tk.Canvas):
             self._rows.append((start, end, top, base, cols, x_of, y_of, names))
             y20 = y_of(theme.LOW_BATTERY_PCT)
             self.create_line(x0, y20, x1, y20, fill=LOW_LINE, dash=(3, 3), tags=("plot",))
-            if self.first_data is None:                     # no data yet: hatched up to where it starts
+            if self.first_data is None and self._gap_at(start) is None:   # no data yet: hatched up to where it starts
                 k = next((k for k, c in enumerate(cols) if c[1] is not None), None)
                 right = x0 + k if k is not None else x_of(min(end, now))
                 if right > x0 + px(4):
@@ -398,7 +446,7 @@ class LevelChart(tk.Canvas):
                 months.append(m)
                 m = _month_start(m, 1)
             runs = self._runs(cols, x0, y_of)
-            if runs and start <= now < end:                 # end the line at "now", exactly
+            if runs and start <= now < end and cols[-1][1] is not None:   # end the line at "now", exactly
                 last = runs[-1][-1]
                 runs[-1].append((x_of(now), last[1], last[2], last[3], last[4]))
             self._draw_area(runs, base, y20, y_of, band=(end - start) / (x1 - x0) > 3 * 3600)
@@ -411,6 +459,7 @@ class LevelChart(tk.Canvas):
                 self.axis_texts.append(name)
             self.create_line(x0, base, x1, base, fill=theme.TRACK, tags=("plot",))
             self._stroke(layer, runs, width)
+            self._draw_gaps(start, min(end, now), x_of, top, base)
             self.points += sum(len(run) for run in runs)
             if self.first_data is None:
                 self.first_data = next((t for t, v, *_ in cols if v is not None), None)
@@ -591,10 +640,12 @@ class LevelChart(tk.Canvas):
         if self._view is None or not self._x0 <= x <= self._x1:
             return
         start, now, end, cols, forecast, _xn = self._view
+        px = self.ui.px
         t = self._t(x)
         if t <= now:
             k = min(len(cols) - 1, max(0, int(x - self._x0)))
             if not cols or cols[k][1] is None:
+                self._show_gap(x, t, self._top - px(4), self._plot_h, px(2))
                 return
             level, plugged = cols[k][1], cols[k][4]
             text = f"{when_label(t)} · {level:.0f}%" + (" · charging" if plugged else "")
@@ -616,6 +667,24 @@ class LevelChart(tk.Canvas):
         w = ui.measure(text, "label") + px(14)
         bx = x + px(10) if x + px(10) + w <= self._cw else x - px(10) - w
         by = px(2) if y > px(40) else self._plot_h - px(24)
+        self.create_rectangle(bx, by, bx + w, by + px(20), fill=theme.SURFACE_2, outline=theme.BORDER_STRONG,
+                              tags=("hover",))
+        self.create_text(bx + px(7), by + px(10), text=text, anchor="w", font=ui.font("label"), fill=theme.TEXT,
+                         tags=("hover",))
+        self.hover_text = text
+
+    def _show_gap(self, x: float, t: float, top: float, base: float, by: float) -> None:
+        """Pointing at a time without readings: how long it was, and from when to when."""
+        gap = self._gap_at(t)
+        if gap is None:
+            return
+        ui, px = self.ui, self.ui.px
+        ongoing = gap.end > self._now
+        text = (f"{gap_name(gap)} {gap_duration(min(gap.end, self._now) - gap.start)} · {when_label(gap.start)}"
+                f" – {'now' if ongoing else when_label(gap.end)}")
+        self.create_line(x, top, x, base, fill=theme.MUTED, tags=("hover",))
+        w = ui.measure(text, "label") + px(14)
+        bx = max(0, min(x + px(10), self._cw - w - 1))
         self.create_rectangle(bx, by, bx + w, by + px(20), fill=theme.SURFACE_2, outline=theme.BORDER_STRONG,
                               tags=("hover",))
         self.create_text(bx + px(7), by + px(10), text=text, anchor="w", font=ui.font("label"), fill=theme.TEXT,
@@ -652,6 +721,8 @@ class LevelChart(tk.Canvas):
                 text = f"{when_label(t)} · {level:.0f}% · forecast"
                 color = theme.INFO if kind == "to_full" else theme.battery_color(int(level))
         if level is None:
+            if t <= self._now:
+                self._show_gap(x, t, top, base, names - px(22) if r > 0 else base + px(4))
             return
         yd = y_of(level)
         self.create_line(x, top, x, base, fill=theme.MUTED, tags=("hover",))
@@ -762,6 +833,7 @@ class BatteryPage:
         self.charge_rows: List[tuple] = []      # texts shown on Charges (tests)
         self.charge_first = 0                   # the first charge shown: the wheel and ‹ › go through them all
         self._charges: List[Charge] = []
+        self._gaps: List[Gap] = []
         self._now = 0.0
         self._spark: List[Tuple[float, float, float, float]] = []   # Health line: (x, y, time, %/d)
         self._spark_period = 30
@@ -826,7 +898,7 @@ class BatteryPage:
             self.full_tile.set(day_label(last_full, now), sub)
 
         self._draw_chart(hist, now, forecast)
-        self._charges, self._now = charges, now
+        self._charges, self._now, self._gaps = charges, now, hist.gaps()
         if self.tab == "health":
             self._draw_health(hist, charges, now)
         else:
@@ -854,11 +926,12 @@ class BatteryPage:
         if key == self._chart_key:        # redrawn when something changed, at most once a minute
             return
         self._chart_key = key
+        gaps = hist.gaps()
         if days == 365 and months is None:
-            self.chart.set_year(hist.level_curve, now, forecast)
+            self.chart.set_year(hist.level_curve, now, forecast, gaps)
             return
         if not live:
-            self.chart.set_view(hist.level_curve, start, stop, stop)
+            self.chart.set_view(hist.level_curve, start, stop, stop, gaps=gaps)
             return
         past = now - start
         future, share = 0.0, 1.0
@@ -870,7 +943,7 @@ class BatteryPage:
                 future = past * FUTURE_MAX / (1 - FUTURE_MAX)
             elif share > 1 - FUTURE_MIN:  # ...or zoomed in to 12 % when it would be thinner (90 days)
                 share = 1 - FUTURE_MIN
-        self.chart.set_view(hist.level_curve, start, now, now + future, share, forecast)
+        self.chart.set_view(hist.level_curve, start, now, now + future, share, forecast, gaps)
 
     def open_months(self, start: float, end: float) -> None:
         """A row of the year clicked: those 3 months, like the 90 days."""
@@ -1141,6 +1214,9 @@ class BatteryPage:
                 else:                             # it ended while the app was closed
                     took = time.strftime("full by %H:%M" if ch.to_level >= 100 else "done by %H:%M",
                                          time.localtime(ch.done_by))
+                    gap = next((g for g in self._gaps if ch.unseen and abs(g.end - ch.start) < 1), None)
+                    if gap is not None:
+                        took = f"{gap_name(gap)} · {took.replace(' by ', ' ')}"
                 lasted = short_duration(ch.lasted) if ch.lasted is not None else (
                     f"{short_duration(now - ch.unplugged)} so far" if ch.unplugged is not None else "—")
             row = (day_label(ch.start, now), f"{ch.from_level}% → {ch.to_level}%", took, lasted)
