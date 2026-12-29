@@ -45,6 +45,7 @@ FILE_NAME = "battery_history.json"
 SEEN_FILE_NAME = "battery_seen.json"  # when the mouse was last read and the app last running
 SEEN_SAVE_S = 5 * 60                 # ...saved this often: how far off the start of a gap can be
 GAP_S = 24 * 3600                    # this long without a reading is a gap (a night never is)
+FULL_MIN_USED_PCT = 20               # charges used less than this say little about a full battery
 UNSEEN_RISE_PCT = 5                  # up this much between two readings: it was charged unseen
 KEEP_SECONDS = 5 * 365 * 86400       # history kept on disk: 5 years (one line per percent, ~200 KB a year)
 KEEP_ENTRIES = 100000                # ...and at most this many lines (~4 MB), whatever the use
@@ -182,6 +183,7 @@ class Charge:
     lasted: Optional[float]       # seconds on battery until the next charge (None: not charged since)
     done_by: Optional[float] = None   # it ended while the app was closed: first seen done then
     unseen: bool = False          # all of it was: `start` is when the mouse was found charged
+    used: Optional[int] = None    # percent used in `lasted`
 
 
 @dataclass
@@ -544,16 +546,18 @@ class BatteryHistory:
             unplugged = entries[b + 1][0] if b + 1 < len(entries) else None
             if all_unseen and run[0][2] == DISCHARGING:
                 unplugged = run[0][0]
-            until = None                          # the next charge, or the last reading before one unseen
+            until = used = None                   # the next charge, or the last reading before one unseen
             if n + 1 < len(sessions):
                 nxt = sessions[n + 1]
                 until = entries[nxt[0] - 1 if nxt[2] else nxt[0]][0]
+                used = max(0, top - entries[nxt[0] - 1][1])
             lasted = until - unplugged if (until is not None and unplugged is not None) else None
             if all_unseen:
-                out.append(Charge(run[0][0], entries[a - 1][1], top, None, unplugged, lasted, run[0][0], True))
+                out.append(Charge(run[0][0], entries[a - 1][1], top, None, unplugged, lasted, run[0][0], True,
+                                  used))
                 continue
             out.append(Charge(run[0][0], run[0][1], top, None if still or unseen else end[0] - run[0][0],
-                              unplugged, lasted, end[0] if unseen and not still else None))
+                              unplugged, lasted, end[0] if unseen and not still else None, used=used))
         return list(reversed(out))
 
     @staticmethod
@@ -669,6 +673,13 @@ class BatteryHistory:
         """Full charge cycles so far: all the percent charged added up, over 100 (two charges
         from 50 % to 100 % make one cycle). Lithium batteries are rated in cycles."""
         return sum(max(0, c.to_level - c.from_level) for c in self.charges(limit=None)) / 100.0
+
+    def full_lasts(self) -> Optional[float]:
+        """Seconds a full battery lasts, from the charges used up so far: one used from 100 to 50 %
+        counts for half. Short top-ups are left out. None: no charge used enough yet."""
+        used = [(c.lasted, c.used) for c in self.charges(limit=None)
+                if c.lasted is not None and c.used is not None and c.used >= FULL_MIN_USED_PCT]
+        return 100.0 * sum(t for t, _u in used) / sum(u for _t, u in used) if used else None
 
     @staticmethod
     def _charge_key(pct: int) -> int:

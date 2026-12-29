@@ -26,6 +26,10 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **Time to full** counts the slow last percents (99 to 100 % alone takes over an hour): from 33 % it said 2 h for a charge of 4 h 30.
 - **A false "0 %"** that the mouse can give right after the cable is plugged in is ignored and asked again: it sent a low battery notification and cut the charge in two. One already in the history is dropped.
 - **Last full** shows how long the charge that filled the battery took, not the latest charge.
+- **Battery health**:
+  - "A full battery lasts" is worked out from how much of each charge was used. It was the average of all charges, however short: a top-up of 1 % brought it down.
+  - No amber warning about a rising drain in the first 8 weeks: it says "Too early to tell wear" and how many weeks there are.
+  - The last line of text is no longer cut off at the bottom.
 - **A charge made with the PC off** is in the last charges, counts in the charge cycles, and is the one **Last full** talks about. It was missing.
 - **A charge that ends with the PC off** says "full by 14:19" instead of a duration that counted all the time the PC was off.
 

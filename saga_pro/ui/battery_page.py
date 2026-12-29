@@ -4,7 +4,7 @@ drain with a row for each lights setting under it, and the last full charge. On 
 level over the last 7 / 14 / 30 / 90 days, going on past "now" as a dashed forecast to empty
 (or full), or over the last year folded into rows of three months (a click on a row opens those
 months like the 90 days); under it a card with a switch between the battery's health (charge cycles,
-how long a charge lasts, the drain week by week or month by month with the same settings) and
+how long a full battery lasts, the drain week by week or month by month with the same settings) and
 the last charges. The battery notifications are on the Settings page (and in the tray icon's
 menu).
 
@@ -42,6 +42,7 @@ FUTURE_MIN, FUTURE_MAX = 0.12, 0.35   # part of the chart width past "now" for a
 FOLD_ROWS, FOLD_MONTHS = 4, 3   # the year: 12 months folded into 4 rows of 3
 LIGHTS = (("off", "Off"), ("dim", "Dim"), ("bright", "On"))   # usage_profile() classes, bar labels
 HEALTH_POINTS = 12              # weeks or months on the health line
+WEAR_MIN_WEEKS = 8              # before that a rising drain says more about the use than about wear
 
 
 def short_duration(seconds: Optional[float]) -> str:
@@ -981,9 +982,10 @@ class BatteryPage:
                     "how long the charge lasted. PC off (or Mouse off): charged while the app had no readings, "
                     "so only when it was found charged is known.")
         return ("Lithium batteries wear slowly with use. Charge cycles add up all the percent charged (two "
-                "charges from 50 % make one). The line is the battery used a day with the settings you have "
+                "charges from 50 % make one). A full battery lasts: worked out from the charges you used up, "
+                "in proportion to how far. The line is the battery used a day with the settings you have "
                 "now, week by week (month by month once there are a few months): if it rises with the same "
-                "use, the battery holds less.")
+                "use over a couple of months, the battery holds less.")
 
     def _show_estimate(self, est: Optional[Estimate]) -> None:
         if est is None:
@@ -1059,15 +1061,16 @@ class BatteryPage:
     # ---- health: cycles and the drain with the same settings over time ------------------
 
     def _draw_health(self, hist, charges: List[Charge], now: float) -> None:
-        """Charge cycles and how long a charge lasts; under them the drain with the settings of
-        now, week by week until there are a few months of it, then month by month."""
+        """Charge cycles and how long a full battery lasts; under them the drain with the settings of
+        now, week by week until there are a few months of it, then month by month. In the first
+        weeks it doesn't warn: it is too early to tell wear from a week of more use."""
         c, ui, px = self.info, self.ui, self.ui.px
         c.delete("all")
         w, h = int(c.cget("width")), int(c.cget("height"))
         cycles = hist.charge_cycles()
-        lasted = [ch.lasted for ch in charges if ch.lasted is not None]
-        lasts = short_duration(sum(lasted) / len(lasted)) if lasted else "--"
-        for x, label, value in ((0, "Charge cycles", f"{cycles:.1f}"), (px(120), "A charge lasts", lasts)):
+        full = hist.full_lasts()
+        lasts = f"~{short_duration(full)}" if full is not None else "--"
+        for x, label, value in ((0, "Charge cycles", f"{cycles:.1f}"), (px(120), "A full battery lasts", lasts)):
             c.create_text(x, px(7), text=label, anchor="w", font=ui.font("label"), fill=theme.MUTED)
             c.create_text(x, px(31), text=value, anchor="w", font=ui.font("big"),
                           fill=theme.MUTED if value == "--" else theme.TEXT)
@@ -1081,14 +1084,15 @@ class BatteryPage:
                 weeks = hist.drain_by_period(now, hist.profile, 7, HEALTH_POINTS)
                 pts = [(k, v, t) for k, (t, v) in enumerate(weeks) if v is not None]
         self._spark_period = period
+        early = period == 7 and len(pts) < WEAR_MIN_WEEKS
         if pts:
             first, last = pts[0][1], pts[-1][1]
             trend = f"{first:.0f} → {last:.0f} %/d" if len(pts) > 1 else f"{last:.0f} %/d"
-            rising = len(pts) > 1 and last > first * 1.15
-            falling = len(pts) > 1 and last < first * 0.95
+            rising = len(pts) > 1 and not early and last > first * 1.15
+            falling = len(pts) > 1 and not early and last < first * 0.95
         else:
             trend, rising, falling = "--", False, False
-        # The line's color says where it goes: amber up (more than 15 %), green down, blue level
+        # The line's color says where it goes: amber up (more than 15 %), green down, blue level or too early
         line_color = theme.WARNING if rising else (theme.SUCCESS if falling else theme.INFO)
         # "Same settings 15 → 13 %/d", then the line to the right edge
         y_row = px(67)
@@ -1119,9 +1123,13 @@ class BatteryPage:
             c.create_line(x0, y_row, x1, y_row, fill=theme.TRACK, dash=(2, 4))
             if pts:
                 c.create_oval(x1 - r, y_row - r, x1 + r, y_row + r, width=0, fill=theme.INFO)
-        caption = (f"{word} drain with your settings · lower is better" if len(pts) > 1
-                   else "The line fills in week by week")
-        c.create_text(0, h - px(6), text=caption, anchor="w", font=ui.font("label"), fill=theme.MUTED,
+        if len(pts) < 2:
+            caption = "The line fills in week by week"
+        elif early:
+            caption = f"Too early to tell wear · {len(pts)} of {WEAR_MIN_WEEKS} weeks"
+        else:
+            caption = f"{word} drain with your settings · lower is better"
+        c.create_text(0, h, text=caption, anchor="sw", font=ui.font("label"), fill=theme.MUTED,
                       tags=("caption",))
         self._caption = caption
         self.health_hover = None

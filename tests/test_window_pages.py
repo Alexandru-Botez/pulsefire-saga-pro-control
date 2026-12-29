@@ -518,12 +518,14 @@ class WindowPagesTests(unittest.TestCase):
         app.select_page(A.PAGE_BATTERY)
         page = app.battery_page
         page.show_tab("health")
-        self.assertEqual(page.health_texts["caption"], "Weekly drain with your settings · lower is better")
+        self.assertEqual(page.health_texts["caption"], "Too early to tell wear · 3 of 8 weeks")
+        box = page.info.bbox("caption")                              # whole: its bottom was cut off
+        self.assertLessEqual(box[3], int(page.info.cget("height")) + 1)
         self.assertEqual(page.health_texts["trend"], "8 → 16 %/d")
         self.assertEqual(len(page._spark), 3)                         # a point a week, drawn smooth
         self.assertTrue([i for i in page.info.find_all() if page.info.type(i) == "image"])
         from saga_pro.ui import theme
-        self.assertEqual(page.info.itemcget("spark_dot", "fill"), theme.WARNING)   # 8 → 16: going up
+        self.assertEqual(page.info.itemcget("spark_dot", "fill"), theme.INFO)      # 8 → 16, but only three weeks: no warning
         x, y, t, v = page._spark[1]
         page._on_info_motion(types.SimpleNamespace(x=int(x), y=int(y)))   # pointing at the second week
         self.assertEqual(page.health_hover, "Week of " + time.strftime("%d %b", time.localtime(t)).lstrip("0")
@@ -531,6 +533,24 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page._info_tip(), "")                       # no hint over the value
         page._show_spark_point(None)
         self.assertEqual(page.info.itemcget("caption", "text"), page.health_texts["caption"])
+
+    def test_battery_page_health_warns_after_eight_weeks(self):
+        from saga_pro.ui import theme
+        app = self.start(FakeMouse())
+        now = time.time()
+        hist = app.battery_history
+        with hist._lock:      # eight weeks, each using a little more than the one before
+            hist._entries = []
+            for week in range(8):
+                t0, per_pct = now - (8 - week) * 7 * 86400 + 3600, (3 - 0.2 * week) * 3600
+                hist._entries += [[t0 + k * per_pct, 100 - k, "d", 1, "off/std"] for k in range(30)]
+                hist._entries += [[t0 + 30 * per_pct + 60, 100, "f", 1, "off/std"]]
+        hist.profile = "off/std"
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        page.show_tab("health")
+        self.assertEqual(page.health_texts["caption"], "Weekly drain with your settings · lower is better")
+        self.assertEqual(page.info.itemcget("spark_dot", "fill"), theme.WARNING)
 
     def test_battery_line_a_short_charge_is_blue_all_the_way_up(self):
         from saga_pro.ui import theme

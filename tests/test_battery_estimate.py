@@ -472,6 +472,21 @@ class BatteryEstimateTests(unittest.TestCase):
         self.assertEqual((new.from_level, new.to_level, new.unplugged, new.unseen), (40, 98, T0 + 60 * H, True))
         self.assertAlmostEqual(old.lasted, 50 * H - 120)                        # until last seen on battery
 
+    def test_how_long_a_full_battery_lasts(self):
+        """A top-up from 10 to 11 % that lasted 4 h, averaged with whole charges, halved the value."""
+        self.assertIsNone(self.hist.full_lasts())
+        entries = [[T0, 90, "c", 1], [T0 + H, 100, "c", 1], [T0 + 2 * H, 100, "d", 1],
+                   [T0 + 182 * H, 10, "d", 1], [T0 + 182 * H + 60, 10, "c", 1], [T0 + 182 * H + 120, 11, "c", 1],
+                   [T0 + 182 * H + 180, 11, "d", 1], [T0 + 186 * H, 8, "d", 1], [T0 + 186 * H + 60, 8, "c", 1],
+                   [T0 + 190 * H, 100, "c", 1], [T0 + 191 * H, 100, "d", 1], [T0 + 291 * H, 50, "d", 1]]
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "entries": entries}, f)
+        hist = B.BatteryHistory(self.path)
+        self.assertEqual([c.used for c in hist.charges()], [None, 3, 90])       # the last still in use
+        self.assertAlmostEqual(hist.full_lasts() / H, 200, delta=0.1)           # 90 % in 180 h
+        hist.record(50, C, T0 + 291 * H + 60)                                   # now 50 % in 100 h too
+        self.assertAlmostEqual(hist.full_lasts() / H, 200, delta=0.1)
+
     def test_bad_file_is_ignored(self):
         with open(self.path, "w", encoding="utf-8") as f:
             f.write("{not json")
