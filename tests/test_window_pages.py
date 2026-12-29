@@ -598,6 +598,7 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page.full_tile.texts[2], f"Full by {at}")
         page.tab_seg._select(1)
         self.assertEqual(page.charge_rows[0][2], f"full by {at}")
+        self.assertEqual(page.charge_tags, ["Charged"])              # the app saw it begin
         app.hide_window()
 
     def test_battery_page_days_with_the_pc_off(self):
@@ -624,11 +625,15 @@ class WindowPagesTests(unittest.TestCase):
         page.range_seg._select(0)
         pump(app.root, 0.1)
         self.assertEqual(chart.gap_labels, ["PC off · 3 d 11 h"])
+        for shift in range(0, 1500, 150):                            # both dots, wherever a column falls
+            chart.set_view(hist.level_curve, now - 7 * 86400 + shift, now, now, gaps=hist.gaps())
+            self.assertEqual(chart.gap_dots, 2)
         chart.show_at(chart._x(now - 40 * 3600))                     # pointing at it
         self.assertEqual(chart.hover_text, f"PC off 3 d 11 h · {BP.when_label(off)} – {BP.when_label(back)}")
         at = time.strftime("%H:%M", time.localtime(back))
         self.assertEqual(page.full_tile.texts[2], f"Full by {at}")
-        self.assertEqual(page.charge_rows[0][1:3], ("41% → 100%", f"PC off · full {at}"))
+        self.assertEqual(page.charge_rows[0][1:3], ("41% → 100%", f"full by {at}"))
+        self.assertEqual(page.charge_tags, ["PC off"])
         with hist._lock:                                             # a view that starts inside the gap
             hist._entries = [[now - 200 * 3600, 41, "d", 1], [back, 40, "d", 0]]
             hist._gaps = [[now - 200 * 3600, back, "mouse"]]
@@ -679,6 +684,29 @@ class WindowPagesTests(unittest.TestCase):
         self.assertEqual(page.charge_pager, "4–6 of 7")
         page.scroll_charges(-10)
         self.assertEqual(page.charge_pager, "1–3 of 7")
+
+    def test_battery_page_charge_tags(self):
+        """Each kind of charge has its tag, and the longest texts stay clear of each other."""
+        from saga_pro.battery_estimate import Charge, Gap
+        app = self.start(FakeMouse())
+        app.select_page(A.PAGE_BATTERY)
+        page = app.battery_page
+        page.show_tab("charges")
+        now = time.time()
+        page._gaps = [Gap(now - 5 * 86400, now - 86000, "mouse")]
+        found = now - 86000
+        page._draw_charges([Charge(now - 600, 40, 50, None, None, None),
+                            Charge(found, 10, 100, None, found, None, found, True),
+                            Charge(now - 9 * 86400, 10, 100, None, now - 8 * 86400, 86400.0, now - 8 * 86400, True)],
+                           now)
+        self.assertEqual(page.charge_tags, ["Charging", "Mouse off", "PC off"])
+        c = page.info
+        boxes = [c.bbox(i) for i in c.find_all() if c.type(i) == "text" and c.itemcget(i, "text")]
+        for y in (30, 54, 78):
+            row = sorted(b for b in boxes if app.ui.px(y) <= (b[1] + b[3]) / 2 < app.ui.px(y + 24))
+            self.assertGreaterEqual(len(row), 3)
+            for a, b in zip(row, row[1:]):
+                self.assertLess(a[2], b[0])
 
     def test_battery_page_rated_estimate_has_no_forecast(self):
         app = self.start(FakeMouse())                                # no history: HyperX's rating

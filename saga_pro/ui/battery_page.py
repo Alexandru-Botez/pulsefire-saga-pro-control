@@ -176,6 +176,7 @@ class LevelChart(tk.Canvas):
         self._row_gap = px(4)
         self._now = 0.0
         self._gaps: List[Gap] = []
+        self.gap_dots = 0                                    # the readings around them (tests)
         self.gap_labels: List[str] = []                      # one a gap in sight, "" when too thin (tests)
         self._forecast: Optional[Tuple[str, float, int]] = None
         self.hover_row: Optional[int] = None                 # (tests)
@@ -208,7 +209,7 @@ class LevelChart(tk.Canvas):
         self.delete("plot")
         self._hide_hover()
         self._rows = []
-        self._gaps, self.gap_labels = list(gaps), []
+        self._gaps, self.gap_labels, self.gap_dots = list(gaps), [], 0
         self.configure(cursor="")
         ui, px = self.ui, self.ui.px
         x0, x1, h = self._x0, self._x1, self._plot_h
@@ -251,12 +252,13 @@ class LevelChart(tk.Canvas):
         width = max(1.5, 2 * ui.scale)
         self._stroke(layer, runs, width)
         for gap in self._gaps:                              # a dot on each side: the readings around it
-            for k in (int(self._x(gap.start) - x0) if gap.start > start else -1,
-                      int(self._x(gap.end) - x0) + 1 if gap.end < now else -1):
-                k = min(k, len(cols) - 1)
-                if k >= 0 and cols[k][1] is not None:
+            before = [k for k, c in enumerate(cols) if c[0] <= gap.start][-1:]
+            after = [k for k, c in enumerate(cols) if c[0] >= gap.end][:1]
+            for k in before + after:
+                if cols[k][1] is not None:
                     layer.polyline([(x0 + k + 0.5, self._y(cols[k][1]))],
                                    theme.INFO if cols[k][4] else theme.SUCCESS, 3 * width)
+                    self.gap_dots += 1
         self.points = sum(len(r) for r in runs) - (1 if runs else 0)
         self.first_data = next((t for t, v, *_ in cols if v is not None), None)
         self.forecast = None
@@ -831,6 +833,7 @@ class BatteryPage:
         self.tab_seg.place(relx=1.0, x=0, y=0, anchor="ne")
         self.health_texts: Dict[str, str] = {}  # texts shown on Health (tests)
         self.charge_rows: List[tuple] = []      # texts shown on Charges (tests)
+        self.charge_tags: List[str] = []        # (tests)
         self.charge_first = 0                   # the first charge shown: the wheel and ‹ › go through them all
         self._charges: List[Charge] = []
         self._gaps: List[Gap] = []
@@ -975,7 +978,8 @@ class BatteryPage:
             return ""                           # pointing at the line: its value is on the card
         if self.tab == "charges":
             return ("The last charges: when, from what level to what level, how long it took to charge and "
-                    "how long the charge lasted.")
+                    "how long the charge lasted. PC off (or Mouse off): charged while the app had no readings, "
+                    "so only when it was found charged is known.")
         return ("Lithium batteries wear slowly with use. Charge cycles add up all the percent charged (two "
                 "charges from 50 % make one). The line is the battery used a day with the settings you have "
                 "now, week by week (month by month once there are a few months): if it rises with the same "
@@ -1168,14 +1172,31 @@ class BatteryPage:
             self.charge_first = first
             self._draw_charges(self._charges, self._now)
 
+    def _draw_tag(self, x: float, yc: float, text: str, seen: bool) -> float:
+        """What a charge is, all tags as wide: blue when the app saw it, gray with a dashed border when
+        it was made with the PC or the mouse off. Returns its right edge."""
+        c, ui, px = self.info, self.ui, self.ui.px
+        w = max(ui.measure(t, "label") for t in ("Charged", "Charging", "PC off", "Mouse off")) + px(12)
+        y0, y1, r = yc - px(9), yc + px(9), px(4)
+        x1 = x + w
+        if seen:
+            c.create_image(x, y0, anchor="nw", image=ui.rrect(w, y1 - y0, r, mix(theme.SURFACE, theme.INFO, 0.2)))
+        else:                                     # round corners: each a smooth bend between two straight sides
+            corners = ((x + r, y0), (x1 - r, y0), (x1, y0), (x1, y0 + r), (x1, y1 - r), (x1, y1), (x1 - r, y1),
+                       (x + r, y1), (x, y1), (x, y1 - r), (x, y0 + r), (x, y0))
+            pts = [p for i, p in enumerate(corners) for p in ([p] if i % 3 == 2 else [p, p])]
+            c.create_polygon(pts, smooth=True, fill=theme.SURFACE_HOVER, outline=theme.DIM, dash=(3, 2))
+        c.create_text((x + x1) / 2, yc, text=text, font=ui.font("label"), fill=theme.INFO if seen else theme.TEXT_2)
+        return x1
+
     def _draw_charges(self, charges: List[Charge], now: float) -> None:
-        """A line a charge: the day, the levels, how long it took and how long it lasted. Three at
-        a time, the newest first; the wheel or ‹ › go back through all of them."""
+        """A line a charge: the day, the levels, a tag (charged, or made with the PC off), how long
+        it took and how long it lasted. Three at a time, the newest first; the wheel or ‹ › go back through all of them."""
         c, ui, px = self.info, self.ui, self.ui.px
         c.delete("all")
         w = int(c.cget("width"))
         c.create_text(0, px(7), text="Last charges", anchor="w", font=ui.font("label"), fill=theme.MUTED)
-        self.charge_rows = []
+        self.charge_rows, self.charge_tags = [], []
         self.charge_pager = ""
         if not charges:
             c.create_text(0, px(40), anchor="w", font=ui.font("small"), fill=theme.MUTED,
@@ -1206,24 +1227,27 @@ class BatteryPage:
             y = px(30 + i * 24)                   # under the switch
             c.create_line(0, y, w, y, fill=theme.HAIRLINE)
             yc = y + px(12)
+            tag, seen = "Charged", True
             if ch.took is None and ch.done_by is None:
-                took, lasted = "Charging", "—"
+                tag, took, lasted = "Charging", "", "—"
             else:
                 if ch.took is not None:
                     took = f"took {short_duration(ch.took)}"
                 else:                             # it ended while the app was closed
                     took = time.strftime("full by %H:%M" if ch.to_level >= 100 else "done by %H:%M",
                                          time.localtime(ch.done_by))
-                    gap = next((g for g in self._gaps if ch.unseen and abs(g.end - ch.start) < 1), None)
-                    if gap is not None:
-                        took = f"{gap_name(gap)} · {took.replace(' by ', ' ')}"
+                    if ch.unseen:                 # all of it was: after a gap, or a night
+                        gap = next((g for g in self._gaps if abs(g.end - ch.start) < 1), None)
+                        tag, seen = gap_name(gap) if gap is not None else "PC off", False
                 lasted = short_duration(ch.lasted) if ch.lasted is not None else (
                     f"{short_duration(now - ch.unplugged)} so far" if ch.unplugged is not None else "—")
             row = (day_label(ch.start, now), f"{ch.from_level}% → {ch.to_level}%", took, lasted)
             self.charge_rows.append(row)
+            self.charge_tags.append(tag)
             c.create_text(0, yc, text=row[0], anchor="w", font=ui.font("label"), fill=theme.TEXT_2)
-            c.create_text(px(84), yc, text=row[1], anchor="w", font=ui.font("mono"), fill=theme.TEXT)
-            c.create_text(px(214), yc, text=took, anchor="w",
-                          font=ui.font("label"), fill=theme.INFO if took == "Charging" else theme.MUTED)
+            c.create_text(px(84), yc, text=row[1], anchor="w", font=ui.font("mono"),
+                          fill=theme.TEXT if seen else theme.TEXT_2)
+            x = self._draw_tag(px(166), yc, tag, seen)
+            c.create_text(x + px(8), yc, text=took, anchor="w", font=ui.font("label"), fill=theme.MUTED)
             if lasted != "—":
                 c.create_text(w, yc, text=f"lasted {lasted}", anchor="e", font=ui.font("label"), fill=theme.MUTED)

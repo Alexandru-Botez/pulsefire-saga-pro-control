@@ -12,6 +12,7 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
   - A day or more with the PC off is hatched and named ("PC off · 3 d 11 h"), with the line cut there. It was drawn as a slow charge when the mouse was found charged afterwards.
   - "Mouse off" when the PC was on but the mouse didn't answer.
   - Point at it to see from when to when.
+- **Tags in the last charges**: "Charged" in blue for a charge the app saw, "PC off" (or "Mouse off") in gray with a dashed border for one made meanwhile.
 
 ### Changed
 - **Double-click filter**: the count of blocked clicks is kept across restarts, with when it started counting and the last one ("Double clicks blocked since 11 Dec: 4 · last today 14:32"), and each blocked click is written in the diagnostics log. It started from 0 at every start before, and was saved only when the app was closed normally.
@@ -25,7 +26,7 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 - **Time to full** counts the slow last percents (99 to 100 % alone takes over an hour): from 33 % it said 2 h for a charge of 4 h 30.
 - **A false "0 %"** that the mouse can give right after the cable is plugged in is ignored and asked again: it sent a low battery notification and cut the charge in two. One already in the history is dropped.
 - **Last full** shows how long the charge that filled the battery took, not the latest charge.
-- **A charge made with the PC off** is in the last charges ("41% → 100% · PC off · full 18:44"), counts in the charge cycles, and is the one **Last full** talks about. It was missing.
+- **A charge made with the PC off** is in the last charges, counts in the charge cycles, and is the one **Last full** talks about. It was missing.
 - **A charge that ends with the PC off** says "full by 14:19" instead of a duration that counted all the time the PC was off.
 
 ## [2.2] - 2026-12-10
