@@ -7,6 +7,8 @@ goes up with each release, the MAJOR with a big change. Releases before 2.0 were
 
 ## [Unreleased]
 
+## [2.3] - 2026-12-29
+
 ### Added
 - **Days without readings on the battery chart**:
   - A day or more with the PC off is hatched and named ("PC off · 3 d 11 h"), with the line cut there. It was drawn as a slow charge when the mouse was found charged afterwards.
@@ -188,7 +190,8 @@ First numbered release.
 - Unexpected errors are logged to `%APPDATA%\PulsefireSagaProControl\error.log` and shown in the status bar instead of closing the app.
 - Automated tests (protocol, lighting effects, graphics, the windows driven against a fake mouse) running on GitHub Actions for every push.
 
-[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.2...HEAD
+[Unreleased]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.3...HEAD
+[2.3]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.2...v2.3
 [2.2]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.1...v2.2
 [2.1]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v2.0...v2.1
 [2.0]: https://github.com/Alexandru-Botez/pulsefire-saga-pro-control/compare/v1.5...v2.0
